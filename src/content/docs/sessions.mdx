@@ -269,11 +269,13 @@ To keep sessions somewhere else, such as a shared database or Redis, adopt the `
 
 - (NSDictionary *)readSession:(NSString *)sessionId {
     // Return the saved dictionary, or nil if unknown or expired.
+    return nil;
 }
 
 - (BOOL)writeSession:(NSString *)sessionId data:(NSDictionary *)data
               maxAge:(NSTimeInterval)maxAge error:(NSError **)error {
     // Save `data` (JSON-compatible) so that it expires in maxAge seconds.
+    return YES;
 }
 
 - (void)destroySession:(NSString *)sessionId {

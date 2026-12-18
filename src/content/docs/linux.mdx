@@ -1,0 +1,240 @@
+---
+title: Linux Toolchain
+description: Build and run Kamo on Linux with libobjc2, libdispatch and GNUstep Base, and write application code that works on both macOS and Linux.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Kamo is plain Foundation code, so it runs anywhere Foundation does. On macOS that is Apple's Foundation, which comes with the system. On Linux it is [GNUstep Base](https://github.com/gnustep/libs-base), an open source implementation of Foundation, running on the libobjc2 Objective-C runtime with libdispatch for Grand Central Dispatch.
+
+Most Kamo applications are written on a Mac and deployed to a Linux server, so this page covers both halves: getting a working toolchain on Linux, and writing code that behaves the same on both platforms.
+
+## Why not the distribution packages?
+
+Debian and Ubuntu do package GNUstep, and `apt install gnustep-devel` looks like the obvious route. It doesn't work for Kamo: those packages are built with GCC and GCC's Objective-C runtime, which supports neither ARC nor blocks. Kamo uses both everywhere (handlers are blocks, and every file is compiled with `-fobjc-arc`), so it cannot build against them.
+
+What Kamo needs is the modern stack that clang targets:
+
+| Component | Version | Role |
+|---|---|---|
+| clang | from the distribution | Compiler with ARC and blocks |
+| [libobjc2](https://github.com/gnustep/libobjc2) | `v2.2.1` | The Objective-C runtime (ARC, blocks, the gnustep-2.2 ABI) |
+| [libdispatch](https://github.com/swiftlang/swift-corelibs-libdispatch) | `swift-6.0.3-RELEASE` | Grand Central Dispatch, used by the HTTP server and the rest of Kamo |
+| [GNUstep Make](https://github.com/gnustep/tools-make) | `make-2_9_3` | GNUstep's build configuration, including `gnustep-config` |
+| [GNUstep Base](https://github.com/gnustep/libs-base) | `base-1_31_1` | Foundation |
+
+None of these are packaged in the right configuration, so they are built from source into `/usr/local`. Kamo provides two ways to do that, with the same recipe: an install script and a Docker image.
+
+## Installing with the script
+
+On Debian 13 (trixie) or Ubuntu 24.04 and later, run the script from a Kamo checkout:
+
+```sh title="Terminal"
+git clone https://github.com/korastrip/Kamo.git
+cd Kamo
+sudo scripts/install-toolchain-debian.sh
+```
+
+It must run as root. It does the following:
+
+1. Installs the build dependencies with `apt-get`: `clang`, `lld`, `cmake`, `ninja-build`, `make`, `git`, `pkg-config`, and the development packages for libffi, libxml2, libxslt, GnuTLS, ICU, SQLite, OpenSSL, zlib and libcurl.
+2. Clones and builds libobjc2, then libdispatch (pointed at libobjc2's blocks runtime), then GNUstep Make configured with the `ng-gnu-gnu` library combo and the `gnustep-2.2` runtime ABI, then GNUstep Base.
+3. Installs everything into `/usr/local` and runs `ldconfig`.
+
+The build happens in a temporary directory that is removed at the end. It takes a few minutes, most of it spent compiling GNUstep Base.
+
+Each component's version can be changed with an environment variable, if you need a newer one:
+
+```sh title="Terminal"
+sudo LIBOBJC2_REF=v2.2.1 GNUSTEP_BASE_REF=base-1_31_1 scripts/install-toolchain-debian.sh
+```
+
+The variables are `LIBOBJC2_REF`, `LIBDISPATCH_REF`, `GNUSTEP_MAKE_REF` and `GNUSTEP_BASE_REF`; each is a Git tag or branch of the corresponding repository. The defaults are the versions Kamo is tested with.
+
+### Checking the installation
+
+`gnustep-config` should now be on your `PATH`, and print the flags Kamo's build uses:
+
+```sh title="Terminal"
+gnustep-config --objc-flags
+gnustep-config --base-libs
+```
+
+Kamo's CMake build calls `gnustep-config` to get the compiler and linker flags for GNUstep, then adds `-fobjc-arc`, `-fobjc-arc-exceptions`, `-fblocks` and `-fobjc-exceptions` and links `dispatch` and `objc`. You don't need to set any of that up yourself.
+
+### Building on Linux
+
+Use clang as the compiler. The Docker image sets `CC=clang` for you; on a regular machine, export it before you configure a build directory, otherwise CMake may pick GCC:
+
+```sh title="Terminal"
+export CC=clang CXX=clang++
+```
+
+From there, building Kamo and applications works exactly as on macOS: `cmake`, `kamo serve`, `kamo build --release`. See [installation](/docs/installation).
+
+<Callout type="note">You don't normally need to source `GNUstep.sh`: `gnustep-config` lives in `/usr/local/bin` and the libraries in `/usr/local/lib`. If your setup installed GNUstep elsewhere and the build can't find it, run `. /usr/local/share/GNUstep/Makefiles/GNUstep.sh` first.</Callout>
+
+## The Docker image
+
+If you'd rather not install anything on your machine, or you develop on a Mac and want to try your code on Linux, use the toolchain image. It runs the same recipe on `debian:trixie`:
+
+```sh title="Terminal"
+docker build -f docker/toolchain.Dockerfile -t kamo-toolchain docker
+```
+
+The image contains clang, CMake, Ninja, the whole toolchain and the libraries Kamo links against, and it sets `CC=clang`. It doesn't contain Kamo: mount your sources into it. To build and run the example blog on Linux from a Kamo checkout:
+
+```sh title="Terminal"
+docker run --rm -it -p 3333:3333 -v "$PWD":/src -w /src/Examples/blog kamo-toolchain \
+  sh -c 'cmake -S . -B build/linux -G Ninja && cmake --build build/linux \
+         && ./build/linux/blog migration:run \
+         && HOST=0.0.0.0 ./build/linux/blog serve'
+```
+
+Two details in that command matter. The build directory is `build/linux`, separate from the macOS one, because a CMake build directory can't be shared between platforms. And `HOST=0.0.0.0` makes the server listen on every interface inside the container, so the published port reaches it (the application's `.env` says `127.0.0.1`).
+
+The same image is used by Kamo's CI, by `scripts/check.sh` (see [contributing](/docs/contributing#testing-on-linux)) and, through `--build-arg KAMO_TOOLCHAIN=kamo-toolchain`, by the generated application `Dockerfile` (see [deployment](/docs/deployment#docker)).
+
+## Writing portable code
+
+Kamo itself runs the same test suites on both platforms, and the rules it follows apply to your application code too. Most of Foundation behaves identically, but some APIs are missing on Linux and a few behave differently.
+
+### What you can use
+
+Stick to these:
+
+- Foundation classes that exist in GNUstep Base,
+- libdispatch (GCD),
+- POSIX and the C standard library,
+- SQLite and OpenSSL's libcrypto, which Kamo already links.
+
+And avoid these, which don't exist on Linux:
+
+- CommonCrypto and Security.framework. Use Kamo's crypto helpers, which are built on OpenSSL (see [hashing and encryption](/docs/hashing-encryption)).
+- `os_log` and the unified logging system. Use `KamoLogInfo` and the other `KamoLog` functions.
+- `@import` module syntax. Use `#import <Foundation/Foundation.h>` and `#import <Kamo/Kamo.h>`.
+- CoreFoundation-only APIs, and Apple-only additions to Foundation.
+- Swift, AppKit, UIKit and every other Apple framework.
+
+`NSURLSession` exists in GNUstep, but it is not reliable there; Kamo's own tests use plain sockets instead. If your application calls HTTP APIs, test that code on Linux early.
+
+When you need platform-specific code, test for `__APPLE__`:
+
+```objc
+#ifdef __APPLE__
+    // Apple Foundation
+#else
+    // GNUstep
+#endif
+```
+
+### Dates
+
+Format and parse dates with an `NSDateFormatter` that has an explicit `en_US_POSIX` locale and a fixed format, rather than the newer formatter classes, whose support on GNUstep varies. `NSDateFormatter` is not documented as thread-safe on GNUstep, so serialize access to a shared one:
+
+```objc
+static NSString *PostTimestamp(NSDate *date) {
+    static NSDateFormatter *formatter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        formatter = [NSDateFormatter new];
+        formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        formatter.timeZone = [NSTimeZone timeZoneWithName:@"UTC"];
+        formatter.dateFormat = @"yyyy-MM-dd'T'HH:mm:ss'Z'";
+    });
+    @synchronized (formatter) {
+        return [formatter stringFromDate:date];
+    }
+}
+```
+
+### Text output
+
+Don't rely on the exact text of `-description`: it differs between the two Foundations, for collections in particular. Don't compare serialized JSON as strings either: GNUstep writes `{"a": 1}` where Apple writes `{"a":1}`. Parse it and compare objects. `NSJSONSerialization` and `NSPropertyListSerialization` both work on GNUstep; note that `+isValidJSONObject:` accepts more than strict JSON there.
+
+## GNUstep quirks
+
+These are differences that the Kamo test suites ran into. Each one compiles fine on macOS and only shows up on Linux.
+
+### Uncaught exceptions abort silently
+
+On macOS, an uncaught exception prints its name and reason before the process dies. On GNUstep, it aborts with SIGTRAP or SIGABRT, prints nothing, and doesn't call the uncaught exception handler. A typo in a route definition can then look like a mysterious crash.
+
+That is why `main.m` goes through `KamoApplicationMain`: it catches exceptions raised by your boot code (routes, middleware, configuration) and by commands, prints `error: <name>: <reason>` and exits with status 1. Exceptions raised while handling a request are caught by Kamo and turned into error responses, on both platforms.
+
+Code that you run outside those places has no such safety net. If you dispatch work yourself, catch exceptions in the block:
+
+```objc
+dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    @try {
+        [[[Post query] where:@"published" equals:@NO] delete];
+    } @catch (NSException *e) {
+        KamoLogError(@"Pruning drafts failed: %@: %@", e.name, e.reason);
+    }
+});
+```
+
+### NS_UNAVAILABLE is ignored
+
+On GNUstep, `NS_UNAVAILABLE` doesn't stop anyone from calling a method, and the toolchain still expects an implementation of it. If you mark `init` unavailable to force a designated initializer, also implement it, and make it fail loudly:
+
+```objc title="app/Models/PostFeed.m"
+@implementation PostFeed
+
+- (instancetype)initWithURL:(NSURL *)url {
+    if ((self = [super init])) {
+        _url = url;
+    }
+    return self;
+}
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wobjc-designated-initializers"
+- (instancetype)init {
+    [NSException raise:NSInternalInconsistencyException format:@"Use -initWithURL:"];
+    return nil;
+}
+#pragma clang diagnostic pop
+
+@end
+```
+
+### BOOL values through KVC
+
+`BOOL` properties read through key-value coding (`valueForKey:`) come back as `@YES` and `@NO` on macOS, but as plain integers on GNUstep. Serialized to JSON, `published` would then become `1` instead of `true`. On top of that, Apple reports the type of `@YES` as `c` and GNUstep as `C`.
+
+Kamo handles this where it matters (templates and JSON output check the getter's declared type), so model properties come out right. In your own code, box a `BOOL` explicitly when you build a dictionary, instead of going through KVC:
+
+```objc
+NSDictionary *json = @{@"published": @(post.published)};   // a real boolean on both platforms
+```
+
+### Dispatch objects and ARC
+
+On macOS, dispatch objects (queues, sources, semaphores) are Objective-C objects managed by ARC. With GNUstep they are not, so they must be released by hand. Use the `OS_OBJECT_USE_OBJC` macro to do it only where needed:
+
+```objc
+dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                 dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+// ...
+dispatch_source_cancel(timer);
+#if !OS_OBJECT_USE_OBJC
+dispatch_release(timer);   // GNUstep: not managed by ARC
+#endif
+```
+
+### Paths
+
+`stringByStandardizingPath` can keep a trailing slash on GNUstep (`/src/`) where Apple removes it. Trim it yourself before comparing paths.
+
+### Trying your code on Linux
+
+The quickest way to find these differences is to build and run your tests on Linux before you deploy. With the toolchain image, from your application's directory:
+
+```sh title="Terminal"
+docker run --rm -v "$PWD":/src -w /src kamo-toolchain \
+  sh -c 'cmake -S . -B build/linux -G Ninja -DKAMO_PATH= && cmake --build build/linux \
+         && DB_PATH=:memory: ./build/linux/blog routes'
+```
+
+`-DKAMO_PATH=` (empty) makes the build download Kamo from GitHub, in case the application points at a checkout that is not mounted in the container.

@@ -1,0 +1,18 @@
+---
+import '../styles/global.css';
+import { logoSVG } from '../data/logo';
+---
+<html lang="en" class="dark">
+  <body style="margin:0;width:1200px;height:630px;overflow:hidden" class="bg-paper text-ink">
+    <div class="flex h-full flex-col justify-between p-20" style="background:radial-gradient(60rem 30rem at 100% 100%, rgba(124,58,237,.35), transparent)">
+      <div class="flex items-center gap-5">
+        <svg viewBox="0 0 32 32" width="72" height="72" set:html={logoSVG()} />
+        <span class="text-5xl font-semibold tracking-tight">Kamo</span>
+      </div>
+      <div>
+        <p class="text-7xl font-medium leading-[1.05] tracking-[-0.035em]">Build for the web with<br /><span class="text-accent">Objective-C.</span></p>
+        <p class="mt-8 font-mono text-2xl text-muted">$ kamo new blog</p>
+      </div>
+    </div>
+  </body>
+</html>

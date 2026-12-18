@@ -1,0 +1,283 @@
+---
+title: Responses
+description: Return values from handlers, or build responses yourself with statuses, headers, JSON, property lists, redirects, files and cookies.
+---
+
+import Callout from '../../components/Callout.astro';
+
+There are two ways to answer a request in Kamo. Most of the time you **return a value** from your handler or controller action, and Kamo picks the right representation: HTML, text, JSON or a property list. When you need more control, you **write to `ctx.response`**, a `KamoResponse`, to set the status, headers, cookies, redirect or stream a file. The two combine: set a status or a header, then return a value.
+
+## Returning values
+
+Whatever a handler returns is sent with `[ctx.response send:]`, which looks at the value's type:
+
+| Return value | Sent as |
+|--------------|---------|
+| `NSString` starting with `<` (leading whitespace ignored) | `text/html; charset=utf-8` |
+| any other `NSString` | `text/plain; charset=utf-8` |
+| a rendered view, a KamoHTML node, any `id<KamoRenderable>` | `text/html` |
+| `NSDictionary`, `NSArray`, `NSNumber`, `NSDate`, models and any `id<KamoJSONRepresentable>` | JSON, or a property list when the client asks for one |
+| `NSData` | `application/octet-stream` |
+| `nil` or `NSNull` | empty body; the status becomes `204` if it was still `200` |
+| any other object | its `-description`, as `text/plain` |
+
+```objc
+[router get:@"/" handler:^id(KamoContext *ctx) {
+    return @"<h1>Welcome to the blog</h1>";                     // HTML
+}];
+
+[router get:@"/api/posts/:id" handler:^id(KamoContext *ctx) {
+    return [Post findOrFail:[ctx param:@"id"]];                 // JSON (or plist)
+}];
+
+[router get:@"/posts" handler:^id(KamoContext *ctx) {
+    return [ctx view:@"posts/index" with:@{@"posts": [Post all]}];   // rendered template
+}];
+```
+
+For strings and `NSData`, a `Content-Type` you set beforehand is kept, so you can return an XML feed or a CSV export:
+
+```objc
+[router get:@"/feed.xml" handler:^id(KamoContext *ctx) {
+    [ctx.response type:@"xml"];             // application/xml; charset=utf-8
+    return [Feed rssForPosts:[Post all]];   // starts with "<", but the type above wins
+}];
+```
+
+### Writing and returning
+
+If the handler already wrote a body, a redirect or a file, its return value is ignored, so `return nil;` after writing is the convention:
+
+```objc
+- (id)store:(KamoContext *)ctx {
+    Post *post = [Post create:[ctx validate:[PostValidator schema]] error:NULL];
+    [ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];
+    return nil;
+}
+```
+
+Setting only the status or headers does not count as writing, so they combine with a returned value:
+
+```objc
+[ctx.response status:201];
+[ctx.response header:@"Location" value:[ctx urlFor:@"api.posts.show" params:@{@"id": post.id}]];
+return post;
+```
+
+When the whole pipeline finishes without any content (the handler returned `nil` and wrote nothing), the response is sent empty with `204 No Content`.
+
+## Status and headers
+
+```objc
+[ctx.response status:202];
+[ctx.response header:@"Cache-Control" value:@"no-store"];
+[ctx.response header:@"X-Powered-By" value:nil];          // nil removes a header
+
+NSString *type = [ctx.response headerValue:@"content-type"];   // case-insensitive
+NSInteger status = ctx.response.statusCode;
+```
+
+`header:value:` replaces any header with the same name, whatever its case. The configuration methods return the response, so they chain, and the chain can end with a body method:
+
+```objc
+[[[ctx.response status:201] header:@"X-Post-Id" value:post.id.stringValue] json:post];
+```
+
+### Content type
+
+`type:` sets `Content-Type`. It accepts a full media type, a shortcut, or a file extension:
+
+```objc
+[ctx.response type:@"json"];                  // application/json; charset=utf-8
+[ctx.response type:@"html"];                  // text/html; charset=utf-8
+[ctx.response type:@"text"];                  // text/plain; charset=utf-8
+[ctx.response type:@"plist"];                 // application/x-plist
+[ctx.response type:@"csv"];                   // text/csv; charset=utf-8, from the extension
+[ctx.response type:@"application/geo+json"];  // as given
+```
+
+### Headers the server manages
+
+The server writes `Content-Length`, `Connection`, `Transfer-Encoding` and `Date` itself; values you set for the first three are ignored. Header values have line breaks stripped and invalid header names are dropped, so user input cannot inject headers. To close the connection after a response, set `Connection: close`.
+
+## Body helpers
+
+Each helper sets the body and its `Content-Type`, replacing any body set before.
+
+```objc
+[ctx.response text:@"Plain text"];                       // text/plain; charset=utf-8
+[ctx.response html:@"<p>Hello</p>"];                     // text/html; charset=utf-8, also takes a KamoRenderable
+[ctx.response json:@{@"ok": @YES}];                      // application/json; charset=utf-8
+[ctx.response plist:@{@"ok": @YES}];                     // XML property list, application/x-plist
+[ctx.response binaryPlist:@{@"ok": @YES}];               // binary property list, application/x-plist
+[ctx.response negotiate:post];                           // plist if the client wants one, else JSON
+[ctx.response send:value];                               // the same rules as a return value
+```
+
+### JSON conversion
+
+`json:` never raises. It converts values recursively, including inside collections:
+
+- objects adopting `KamoJSONRepresentable` (such as models) are replaced by their `JSONRepresentation`;
+- `NSDate` becomes an ISO-8601 string in UTC with milliseconds: `"2026-12-18T20:30:00.000Z"`;
+- `NSData` becomes a base64 string, `NSURL` its absolute string;
+- `NSSet` and `NSOrderedSet` become arrays;
+- NaN and infinity become `null`;
+- dictionary keys that are not strings are converted with `-description`;
+- top-level scalars are allowed: `[res json:@42]` sends `42`.
+
+Don't compare raw JSON strings in tests: Apple's Foundation writes `{"a":1}` and GNUstep writes `{"a": 1}`. Parse the body and compare objects.
+
+### Property lists
+
+`plist:` and `binaryPlist:` apply the same conversions, but property lists have no null, so `NSNull` values are dropped from dictionaries and arrays. Dates stay dates and data stays data.
+
+Return values and `negotiate:` choose a property list only when the request's `wantsPlist` is `YES`, that is when the client explicitly asks for `application/x-plist` (see [content negotiation](/docs/requests#content-negotiation)). Everything else gets JSON.
+
+### Custom JSON media types
+
+`json:` always sets `application/json; charset=utf-8`. To use another media type, set it after:
+
+```objc
+[ctx.response json:document];
+[ctx.response type:@"application/vnd.api+json"];
+```
+
+## Redirects
+
+```objc
+[ctx.response redirect:@"/login"];                 // 302 Found
+[ctx.response redirect:@"/posts/12" status:301];   // explicit status
+[ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];   // 302 to a named route
+[ctx.response back:@"/posts"];                     // to the Referer, or the fallback
+```
+
+`redirect:` uses `302` unless a 3xx status was already set, so `[[ctx.response status:303] redirect:@"/"]` sends a `303 See Other`. Redirects clear any body or file.
+
+`back:` reads the `Referer` header, which the browser sends with form submissions, and redirects there; without it, it uses the fallback. It is how a failed form usually returns to the form. The referer is used as sent, so prefer a named route for redirects that must stay on your site.
+
+To show a message on the page you redirect to, flash it to the [session](/docs/sessions) first:
+
+```objc
+[ctx.session flash:@"notification" value:@"Post published."];
+[ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];
+return nil;
+```
+
+## Files and downloads
+
+`file:` sends a file from disk, with a `Content-Type` guessed from its extension. The server streams it in 64 KiB chunks, so large files don't need to fit in memory:
+
+```objc
+[router get:@"/invoices/:id" handler:^id(KamoContext *ctx) {
+    Invoice *invoice = [Invoice findOrFail:[ctx param:@"id"]];
+    [ctx.response file:[ctx.app.rootPath stringByAppendingPathComponent:invoice.storagePath]];
+    return nil;
+}];
+```
+
+`download:filename:` does the same and adds `Content-Disposition: attachment`, so browsers save the file instead of displaying it. The name you pass is what the user sees; it is sent both as plain ASCII and in RFC 5987 form, so accents survive:
+
+```objc
+[ctx.response download:path filename:@"Rapport été 2026.pdf"];
+```
+
+Pass `nil` as the filename to use the file's own name. Some details:
+
+- A missing path, or a directory, answers `404` with an empty body.
+- A relative path is resolved against the current working directory; build paths from `ctx.app.rootPath` to be safe.
+- A `Content-Type` set before `file:` is kept.
+- `HEAD` requests get the headers and the real `Content-Length`, without the content.
+
+<Callout type="warning">Never build a file path from user input without checking it. A parameter such as `../../.env` would otherwise be served. Look records up in the database and use the path you stored, as above. For files in `public/`, the [static files middleware](/docs/middleware#static-files) already handles this safely.</Callout>
+
+## Status shortcuts
+
+These set a status, then `send:` the body you give, with the usual type rules:
+
+```objc
+[ctx.response noContent];                                       // 204, no body
+[ctx.response notFound:@"No such post"];                        // 404, text/plain
+[ctx.response badRequest:@{@"error": @"Missing title"}];        // 400, JSON
+[ctx.response unauthorized:nil];                                // 401, empty body
+[ctx.response forbidden:@"<h1>Not yours</h1>"];                 // 403, HTML
+[ctx.response unprocessableEntity:@{@"errors": errors}];        // 422, JSON
+```
+
+These write a response and let the request continue normally. To stop a request from deep inside your code with the application's standard error page, raise instead: `KamoAbort(404, @"Post not found")`. See [error handling](/docs/errors).
+
+## Cookies
+
+`cookie:value:` sets a cookie with secure defaults: `Path=/`, `HttpOnly` and `SameSite=Lax`, and no expiry (it lasts until the browser closes):
+
+```objc
+[ctx.response cookie:@"theme" value:@"dark"];
+```
+
+For more options, build a `KamoCookie`:
+
+```objc
+KamoCookie *cookie = [KamoCookie cookieWithName:@"locale" value:@"fr"];
+cookie.maxAge = @(365 * 24 * 3600);   // seconds; also sets Expires
+cookie.secure = YES;                  // HTTPS only
+cookie.sameSite = @"Strict";          // "Lax", "Strict" or "None"
+cookie.httpOnly = NO;                 // readable from JavaScript
+cookie.domain = @"example.com";
+cookie.path = @"/";
+[ctx.response setCookie:cookie];
+```
+
+```text
+Set-Cookie: locale=fr; Path=/; Domain=example.com; Max-Age=31536000; Expires=...; Secure; SameSite=Strict
+```
+
+`setCookie:` replaces a cookie already set in this response with the same name, path and domain. Values are percent-encoded where needed, and decoded again by [`[request cookie:]`](/docs/requests#cookies), so any string round-trips.
+
+To delete a cookie, `clearCookie:` sends it again, empty and already expired:
+
+```objc
+[ctx.response clearCookie:@"theme"];
+```
+
+`clearCookie:` uses the default path `/` and no domain. A cookie that was set with another path or a domain must be cleared with the same attributes: build a `KamoCookie` with them and `maxAge` set to `@0`.
+
+Cookies, like headers, survive errors: if the request fails after you set one, the error response still carries it. Cookies are not signed or encrypted; use the [session](/docs/sessions) for anything the client must not read or forge.
+
+## Making your objects respond
+
+### JSON and property lists
+
+Adopt `KamoJSONRepresentable` to let a class be returned directly, or nested in a dictionary or array you return. Models already do; you can do the same for any object, such as a presenter that shapes an API payload:
+
+```objc
+@interface PostSummary : NSObject <KamoJSONRepresentable>
+@property (nonatomic, strong) Post *post;
+@end
+
+@implementation PostSummary
+
+- (id)JSONRepresentation {
+    return @{
+        @"id": self.post.id,
+        @"title": self.post.title ?: @"",
+        @"url": [NSString stringWithFormat:@"/posts/%@", self.post.id],
+        @"publishedAt": self.post.createdAt ?: [NSNull null],
+    };
+}
+
+@end
+```
+
+```objc
+return @{@"posts": summaries};   // an array of PostSummary objects, converted recursively
+```
+
+`JSONRepresentation` should return dictionaries, arrays, strings, numbers, `NSNull` or other convertible values (dates, data, more `KamoJSONRepresentable` objects). The same representation is used for property lists.
+
+### HTML
+
+Adopt `KamoRenderable` (one method, `- (NSString *)renderHTML`) to return an object as HTML. Rendered views and [KamoHTML](/docs/kamo-html) nodes already conform, which is why `return Div(...)` works.
+
+## Error responses
+
+A response for an error is usually not built by hand. Raise with `KamoAbort` or `KamoHTTPException`, and the application writes a JSON or HTML error response depending on the client. When that happens, the body, any file and the `Location` header are reset, while headers and cookies you already set are kept. See [error handling](/docs/errors).

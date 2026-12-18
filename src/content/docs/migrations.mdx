@@ -1,0 +1,465 @@
+---
+title: Migrations
+description: Describe your database schema in versioned Objective-C classes and apply, roll back or rebuild it from the command line.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Migrations are version control for your database schema. Each one is a small class that knows how to make a change (`up:`) and how to undo it (`down:`). They live in your repository next to the code that depends on them, so every developer, test run and server can build the same schema with one command, and you never have to remember which `ALTER TABLE` you ran by hand on production.
+
+Kamo records which migrations ran in a `kamo_migrations` table, so `kamo migration:run` only applies the new ones.
+
+## Generating migrations
+
+Use `make:migration` to create a migration:
+
+```sh
+kamo make:migration create_posts
+```
+
+```text
+  create    database/migrations/Migration_20261218221010_CreatePosts.m
+```
+
+The name decides what you get:
+
+- `create_<table>` (or `Create<Table>`, `Create<Table>Table`) creates a migration that creates the table with an `id` and timestamps, and drops it in `down:`.
+- Any other name, such as `add_slug_to_posts`, creates a migration with empty `up:` and `down:` methods and a commented example of `alterTable:`.
+
+The timestamp is the current UTC time, always later than the newest existing migration so the order is kept even when you generate several in the same second. `make:migration` refuses to create a second migration with the same name part (`CreatePosts`); pick a more specific name, or pass `--force` if you really want both.
+
+When you create a model, `-m` (or `--migration`) generates its migration at the same time:
+
+```sh
+kamo make:model Post -m
+```
+
+```text
+  create    app/Models/Post.h
+  create    app/Models/Post.m
+  create    database/migrations/Migration_20261218221010_CreatePosts.m
+```
+
+## Migration structure
+
+A migration is a single `.m` file in `database/migrations/`, with no header. The file is named `Migration_<YYYYMMDDHHMMSS>_<Name>.m` and declares a `KamoMigration` subclass with exactly the same name:
+
+```objc title="database/migrations/Migration_20261218120100_CreatePosts.m"
+#import <Kamo/Kamo.h>
+
+@interface Migration_20261218120100_CreatePosts : KamoMigration
+@end
+
+@implementation Migration_20261218120100_CreatePosts
+
+- (void)up:(KamoSchemaBuilder *)schema {
+    [schema createTable:@"posts" with:^(KamoTableBuilder *table) {
+        [table increments:@"id"];
+        [[[[table integer:@"user_id"] references:@"users.id"] onDelete:@"cascade"] index];
+        [table string:@"title"];
+        [table text:@"body"];
+        [[table boolean:@"published"] defaultTo:@NO];
+        [table timestamps];
+    }];
+}
+
+- (void)down:(KamoSchemaBuilder *)schema {
+    [schema dropTable:@"posts"];
+}
+
+@end
+```
+
+`up:` applies the change; `down:` reverses it, and should leave the schema exactly as it was before `up:`.
+
+A few rules follow from how migrations are found:
+
+- **Discovery.** There is no list to maintain. At runtime, Kamo collects every loaded subclass of `KamoMigration`. The generated `CMakeLists.txt` compiles every `.m` under `database/` into the application, so a new file is picked up on the next build. (If you move migrations into a static library, link it with `-ObjC` or `--whole-archive`, or the linker drops the classes.)
+- **Order.** Migrations run in class-name order. The timestamp in the name is what makes that the order you created them in.
+- **Identity.** The class name is what gets recorded in `kamo_migrations`. Renaming a migration that already ran makes Kamo treat it as new, and lists the old name as missing.
+
+## Running migrations
+
+```sh
+kamo migration:run
+```
+
+```text
+Migrated Migration_20261218120000_CreateUsers
+Migrated Migration_20261218120100_CreatePosts
+```
+
+`kamo` builds the application, then runs `build/debug/<app> migration:run` from the project root. Every pending migration runs, in order, as one new **batch**. When nothing is pending you get `Nothing to migrate`.
+
+Each migration runs in its own transaction, together with the row that records it. If a migration fails, its changes are rolled back and nothing is recorded for it, the command stops, prints the error (with the SQL that failed, when there is one) and exits with status 1:
+
+```text
+error: Migration_20261218130000_AddSlugToPosts: SQLite cannot add a UNIQUE column (slug); add it, then use unique:@[...]
+```
+
+Migrations that ran before the failing one in the same command stay applied and belong to the new batch. Fix the migration and run the command again: it carries on from where it stopped.
+
+### Migration status
+
+`migration:status` lists every migration, whether it ran (and in which batch) or is still pending:
+
+```sh
+kamo migration:status
+```
+
+```text
+batch 1          Migration_20261218120000_CreateUsers
+batch 1          Migration_20261218120100_CreatePosts
+batch 2          Migration_20261218130000_AddSlugToPosts
+pending          Migration_20261218140000_CreateReplies
+```
+
+A migration recorded as run whose class is no longer compiled into the application shows as `batch N, missing`. That usually means a file was deleted or renamed.
+
+### Rolling back
+
+`migration:rollback` undoes the last batch: it calls `down:` on each of its migrations, newest first, and removes their records:
+
+```sh
+kamo migration:rollback
+```
+
+```text
+Rolled back Migration_20261218130000_AddSlugToPosts
+```
+
+Since a batch is everything one `migration:run` applied, rolling back after a deploy undoes exactly that deploy's migrations. Run it again to go further back.
+
+`migration:reset` rolls back every batch, one after the other, until no migration is recorded:
+
+```sh
+kamo migration:reset
+```
+
+Rollbacks need every migration of the batch to be compiled in: when the command reaches one whose class is missing, it stops with an error.
+
+### Rebuilding the database
+
+`migration:fresh` drops every table, then runs all migrations from scratch as batch 1. It does not call any `down:` method, so it works even when a `down:` is broken or missing. `--seed` runs your [seeders](/docs/seeding) afterwards:
+
+```sh
+kamo migration:fresh --seed
+```
+
+Foreign keys are switched off while the tables are dropped, so the order does not matter. Views are not dropped.
+
+<Callout type="warning">`migration:fresh` and `migration:reset` delete all your data. They are meant for development and tests.</Callout>
+
+### Running migrations in production
+
+On a server you run the compiled application directly; the `kamo` tool is not needed:
+
+```sh
+KAMO_ENV=production ./build/release/blog migration:run
+```
+
+With the generated `Dockerfile`, run a one-off container that shares the data volume:
+
+```sh
+docker run --rm --env-file .env.production -v blog-data:/data blog /app/blog migration:run
+```
+
+When `KAMO_ENV` is `production`, the destructive commands `migration:rollback`, `migration:reset` and `migration:fresh` refuse to run unless you add `--force`:
+
+```sh
+./build/release/blog migration:rollback --force
+```
+
+`migration:run` needs no flag. It is safe to run while the server is up: the server keeps reading during the migration thanks to WAL mode, and writes wait for it (up to the 5 second busy timeout).
+
+<Callout type="tip">Write migrations that work on a table full of data. Adding a `NOT NULL` column needs a default, a new unique index fails if existing rows have duplicates, and a long data migration holds the write lock while it runs.</Callout>
+
+## Tables
+
+### Creating tables
+
+`createTable:with:` creates a table. The block receives a `KamoTableBuilder` on which you declare columns, indexes and constraints:
+
+```objc
+[schema createTable:@"users" with:^(KamoTableBuilder *table) {
+    [table increments:@"id"];
+    [table string:@"name"];
+    [[table string:@"email"] unique];
+    [table string:@"password"];
+    [[table boolean:@"is_admin"] defaultTo:@NO];
+    [table timestamps];
+}];
+```
+
+Everything declared in the block (the table and its indexes) is created in one go: if any statement fails, none of them is kept.
+
+`createTableIfNotExists:with:` does nothing when the table is already there (its indexes are also created with `IF NOT EXISTS`).
+
+### Checking for tables and columns
+
+`hasTable:` and `hasColumn:inTable:` let a migration adapt to the current schema:
+
+```objc
+if (![schema hasColumn:@"slug" inTable:@"posts"]) {
+    [schema alterTable:@"posts" with:^(KamoTableBuilder *table) {
+        [[table string:@"slug"] nullable];
+    }];
+}
+```
+
+### Renaming and dropping tables
+
+```objc
+[schema renameTable:@"replies" to:@"comments"];
+[schema dropTable:@"comments"];
+[schema dropTableIfExists:@"comments"];
+```
+
+`dropTable:` fails if the table does not exist; `dropTableIfExists:` does not.
+
+## Columns
+
+### Column types
+
+Each method adds a column and returns a `KamoColumnBuilder` you can chain [modifiers](#column-modifiers) on:
+
+| Method | SQL type | Notes |
+|---|---|---|
+| `increments:` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Auto-incrementing primary key. An alias of SQLite's `rowid`. |
+| `bigIncrements:` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Same as `increments:`: SQLite integers are always 64-bit. |
+| `string:` | `VARCHAR(255)` | |
+| `string:length:` | `VARCHAR(n)` | SQLite does not enforce the length; validate input instead. |
+| `text:` | `TEXT` | |
+| `integer:` | `INTEGER` | |
+| `bigInteger:` | `BIGINT` | |
+| `boolean:` | `BOOLEAN` | Stored as `0` or `1`. |
+| `float:` | `FLOAT` | |
+| `double:` | `DOUBLE` | |
+| `decimal:` | `DECIMAL(8, 2)` | |
+| `decimal:precision:scale:` | `DECIMAL(p, s)` | |
+| `date:` | `DATE` | Stored as ISO-8601 text. |
+| `datetime:` | `DATETIME` | Stored as ISO-8601 text. |
+| `timestamp:` | `TIMESTAMP` | Stored as ISO-8601 text. |
+| `json:` | `TEXT` | JSON text. The `TEXT` type keeps a value like `"123"` from being turned into a number. |
+| `blob:` | `BLOB` | Binary data (`NSData`). |
+| `uuid:` | `CHAR(36)` | |
+| `timestamps` | two `DATETIME` columns | Adds nullable `created_at` and `updated_at`, which [models](/docs/models#timestamps) fill in. |
+
+SQLite types are loose: a column's type is a preference (an "affinity"), not a strict check, so the types above mainly document intent.
+
+<Callout type="warning">`DECIMAL` columns have numeric affinity in SQLite: values are stored as integers or 64-bit floats, not as exact decimals. For money, store an integer number of cents.</Callout>
+
+### Column modifiers
+
+Columns are `NOT NULL` unless you say otherwise. Modifiers return the column builder, so they chain:
+
+```objc
+[[table text:@"bio"] nullable];
+[[table integer:@"views"] defaultTo:@0];
+[[[table string:@"slug"] nullable] unique];
+[[table datetime:@"published_at"] defaultToRaw:@"CURRENT_TIMESTAMP"];
+```
+
+| Modifier | Effect |
+|---|---|
+| `nullable` | Allows `NULL`. |
+| `notNullable` | Back to `NOT NULL` (the default). |
+| `defaultTo:` | A default value: `NSString`, `NSNumber` (`@YES` becomes `1`), `NSDate` or `NSNull`. Written as a SQL literal, safely escaped. |
+| `defaultToRaw:` | A default expression copied into the SQL as is, such as `@"CURRENT_TIMESTAMP"`. |
+| `unique` | Adds a `UNIQUE` constraint. |
+| `index` | Creates an index on the column, named `<table>_<column>_index`. |
+| `primary` | Makes the column the primary key, for tables whose key is not `increments:` (for example a `uuid:` or a natural `string:` key). |
+| `references:` | Adds a [foreign key](#foreign-keys): `@"users.id"`, or `@"users"` for `users.id`. |
+| `onDelete:` / `onUpdate:` | The foreign key's action: `cascade`, `set null`, `restrict`, `no action` or `set default`. |
+
+`CURRENT_TIMESTAMP` produces `2026-12-18 12:00:00` (UTC, with a space), not Kamo's ISO-8601 format. Models read both, but the two formats do not sort together as text. Prefer letting [model timestamps](/docs/models#timestamps) set dates.
+
+## Indexes
+
+An index makes lookups and sorting on a column fast. Index the columns you filter, join or sort on: foreign keys, slugs, email addresses, `created_at` on large tables.
+
+For a single column, use the `index` or `unique` modifier. For several columns, use the table methods:
+
+```objc
+[schema createTable:@"posts" with:^(KamoTableBuilder *table) {
+    [table increments:@"id"];
+    [[table string:@"slug"] unique];                     // UNIQUE constraint on the column
+    [[table integer:@"user_id"] index];                  // posts_user_id_index
+    [[table boolean:@"published"] defaultTo:@NO];
+    [table timestamps];
+
+    [table index:@[@"published", @"created_at"]];        // posts_published_created_at_index
+    [table unique:@[@"user_id", @"title"]];              // posts_user_id_title_unique
+    [table index:@[@"title"] name:@"posts_title_lookup"];
+}];
+```
+
+`primary:` declares a composite primary key, which suits pivot tables:
+
+```objc
+[schema createTable:@"post_tag" with:^(KamoTableBuilder *table) {
+    [[[table integer:@"post_id"] references:@"posts.id"] onDelete:@"cascade"];
+    [[[table integer:@"tag_id"] references:@"tags.id"] onDelete:@"cascade"];
+    [table primary:@[@"post_id", @"tag_id"]];
+}];
+```
+
+A table has only one primary key: combining `primary:` with `increments:` or a `primary` column raises.
+
+In `alterTable:`, `index:` and `unique:` add indexes to an existing table, and two methods remove them:
+
+```objc
+[schema alterTable:@"posts" with:^(KamoTableBuilder *table) {
+    [table dropIndex:@[@"published", @"created_at"]];   // the index created by index: or unique: on these columns
+    [table dropIndexNamed:@"posts_title_lookup"];
+}];
+```
+
+## Foreign keys
+
+`references:` ties a column to a row of another table. Kamo turns on SQLite's foreign key enforcement for every connection, so the database refuses a post whose `user_id` does not exist, and applies the `onDelete:` action when a user is deleted:
+
+```objc
+[[[[table integer:@"user_id"] references:@"users.id"] onDelete:@"cascade"] index];
+```
+
+| Action | When the referenced row is deleted |
+|---|---|
+| `cascade` | Rows pointing to it are deleted too. |
+| `set null` | Their column is set to `NULL` (the column must be `nullable`). |
+| `restrict` / `no action` | The delete fails while rows still point to it. This is the default. |
+| `set default` | Their column is set to its default value. |
+
+`onUpdate:` works the same way when the referenced key changes, which is rare with integer ids.
+
+SQLite does not index foreign key columns for you. Add `index` (as above) so that loading a user's posts, and the cascade itself, do not scan the whole table.
+
+See [relationships](/docs/relationships#foreign-keys-and-cascades) for how cascades interact with models.
+
+## Modifying tables
+
+`alterTable:with:` changes an existing table. Columns declared in the block are added; the other methods rename or drop:
+
+```objc title="database/migrations/Migration_20261218130000_AddSlugToPosts.m"
+#import <Kamo/Kamo.h>
+
+@interface Migration_20261218130000_AddSlugToPosts : KamoMigration
+@end
+
+@implementation Migration_20261218130000_AddSlugToPosts
+
+- (void)up:(KamoSchemaBuilder *)schema {
+    [schema alterTable:@"posts" with:^(KamoTableBuilder *table) {
+        [[table string:@"slug"] nullable];
+        [[table integer:@"reading_minutes"] defaultTo:@1];
+        [table unique:@[@"slug"]];
+    }];
+}
+
+- (void)down:(KamoSchemaBuilder *)schema {
+    [schema alterTable:@"posts" with:^(KamoTableBuilder *table) {
+        [table dropIndex:@[@"slug"]];
+        [table dropColumn:@"reading_minutes"];
+        [table dropColumn:@"slug"];
+    }];
+}
+
+@end
+```
+
+| Method | Effect |
+|---|---|
+| any column method | Adds the column (`ALTER TABLE ... ADD COLUMN`). |
+| `renameColumn:to:` | Renames a column. |
+| `dropColumn:` | Drops a column. Needs SQLite 3.35 or later. |
+| `index:`, `index:name:`, `unique:` | Adds an index. |
+| `dropIndex:`, `dropIndexNamed:` | Drops an index. |
+
+All the statements of one `alterTable:` block run together: if one fails, the others are undone.
+
+### SQLite limitations
+
+SQLite's `ALTER TABLE` is limited, and Kamo raises before running anything when a change cannot work:
+
+- **No new `UNIQUE` column.** Add the column, then `[table unique:@[@"slug"]]` as above.
+- **No new primary key column**, and no `primary:` on an existing table.
+- **A new `NOT NULL` column needs a non-null default**, because existing rows need a value. Use `nullable`, or `defaultTo:`.
+- **No dropping** a column that is indexed, unique, part of the primary key or of a foreign key. Drop its index first.
+- **No changing a column's type, nullability or default.** See below.
+
+To change a column, create a new table with the schema you want, copy the rows, drop the old table and rename the new one:
+
+```objc
+- (void)up:(KamoSchemaBuilder *)schema {
+    [schema createTable:@"tags_new" with:^(KamoTableBuilder *table) {
+        [table increments:@"id"];
+        [[table string:@"name" length:50] unique];   // was nullable, now required and unique
+    }];
+    [schema raw:@"INSERT INTO tags_new (id, name) SELECT id, COALESCE(name, 'untitled-' || id) FROM tags"];
+    [schema dropTable:@"tags"];
+    [schema renameTable:@"tags_new" to:@"tags"];
+}
+```
+
+<Callout type="warning">With foreign keys on, `dropTable:` first deletes every row of the table, which triggers the `onDelete:` actions of tables that reference it. Rebuilding a parent table such as `users` this way would cascade-delete its posts. Only use this recipe on tables nothing references with `cascade`, or move the child rows aside first.</Callout>
+
+## Raw SQL and data changes
+
+For anything the schema builder does not cover, such as triggers, views or partial indexes, `raw:` runs SQL as is. Without parameters it accepts several statements separated by `;`. `raw:params:` binds values:
+
+```objc
+[schema raw:@"CREATE INDEX posts_published_index ON posts (created_at) WHERE published = 1"];
+[schema raw:@"UPDATE posts SET reading_minutes = ? WHERE reading_minutes IS NULL" params:@[@1]];
+```
+
+`schema.database` is the [connection](/docs/database) the migration runs on, inside its transaction. Use it to move data while changing the schema:
+
+```objc
+- (void)up:(KamoSchemaBuilder *)schema {
+    [schema alterTable:@"posts" with:^(KamoTableBuilder *table) {
+        [[table string:@"slug"] nullable];
+    }];
+
+    NSArray<NSDictionary *> *rows = [schema.database query:@"SELECT id, title FROM posts" params:nil error:NULL];
+    for (NSDictionary *row in rows) {
+        NSString *slug = [[row[@"title"] lowercaseString] stringByReplacingOccurrencesOfString:@" " withString:@"-"];
+        [schema.database execute:@"UPDATE posts SET slug = ? WHERE id = ?" params:@[slug, row[@"id"]] error:NULL];
+    }
+}
+```
+
+Prefer SQL over [models](/docs/models) inside migrations. A model describes the schema of today, and an old migration that uses it may break once the model gains a property that the table did not have yet at that point.
+
+Schema builder methods raise when they fail; the migrator catches the exception, rolls the migration back and reports it. To stop a migration yourself, raise an exception:
+
+```objc
+if ([schema.database query:@"SELECT 1 FROM posts WHERE slug IS NULL LIMIT 1" params:nil error:NULL].count) {
+    [NSException raise:NSInternalInconsistencyException format:@"some posts still have no slug"];
+}
+```
+
+## Running migrations from code
+
+The commands use `KamoMigrator`, which you can also use directly, for example in tests:
+
+```objc
+KamoDatabase *db = [KamoDatabase databaseWithPath:@":memory:" error:NULL];
+[KamoDatabase setDefaultDatabase:db];
+
+NSError *error = nil;
+KamoMigrator *migrator = [[KamoMigrator alloc] initWithDatabase:db];
+NSArray<NSString *> *ran = [migrator run:&error];   // names run; nil on failure
+if (!ran) NSLog(@"%@", error.localizedDescription);
+```
+
+| Method | Returns |
+|---|---|
+| `initWithDatabase:` | A migrator using every linked migration. |
+| `initWithDatabase:migrations:` | A migrator using only the given classes, sorted by name. |
+| `run:` | Names migrated as a new batch (empty when nothing was pending), or `nil`. |
+| `rollback:` | Names rolled back from the last batch, or `nil`. |
+| `reset:` | Names rolled back from every batch, or `nil`. |
+| `fresh:` | Drops every table, then returns the names migrated, or `nil`. |
+| `status` | `KamoMigrationStatus` objects: `name`, `batch` (0 when pending), `migratedAt`, `pending`, `missing`. |
+
+`+[KamoMigrator discoverMigrations]` returns the linked migration classes in order, and `+[KamoMigration migrationName]` is the name recorded for a class.
