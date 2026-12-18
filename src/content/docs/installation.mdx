@@ -1,0 +1,166 @@
+---
+title: Installation
+description: Install the toolchain, build Kamo and the kamo CLI, and create your first application.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Kamo is a web framework for Objective-C, inspired by AdonisJS and Laravel. You write routes, controllers, middleware, templates and models in Objective-C on top of Foundation, and the `kamo` command line tool scaffolds, builds and runs the application for you.
+
+A Kamo application is a single native executable. It serves HTTP itself and is meant to sit behind a reverse proxy such as Caddy or nginx on a small server. It runs on macOS with Apple's Foundation and on Linux with GNUstep Base.
+
+<Callout type="warning">Kamo is young (version 0.1). Releases before 1.0 may change APIs.</Callout>
+
+## Requirements
+
+Kamo needs a compiler that supports modern Objective-C (ARC and blocks), Foundation, libdispatch (GCD), SQLite and OpenSSL's libcrypto. It is built with CMake.
+
+| | macOS | Linux (Debian 13, Ubuntu 24.04) |
+|---|---|---|
+| Compiler | Xcode or the Command Line Tools (clang) | clang |
+| Foundation | built in | GNUstep Base on libobjc2 and libdispatch, built from source |
+| Build tools | CMake 3.24+, Ninja (optional, recommended) | CMake 3.24+, Ninja (optional, recommended) |
+| Libraries | OpenSSL 3 from Homebrew; SQLite ships with macOS | `libssl-dev`, `libsqlite3-dev` |
+
+You also need `git`: when Kamo is not installed on the machine, a new application downloads it from GitHub the first time it is built.
+
+### macOS
+
+Install the Command Line Tools (or Xcode), then CMake, Ninja and OpenSSL with Homebrew:
+
+```sh title="Terminal"
+xcode-select --install
+brew install cmake ninja openssl@3
+```
+
+You don't need to tell CMake where OpenSSL lives: Kamo asks Homebrew for the `openssl@3` prefix when you configure the build. If your OpenSSL is somewhere else, pass `-DOPENSSL_ROOT_DIR=/path/to/openssl`.
+
+### Linux
+
+On Linux, Foundation is provided by GNUstep Base. You might expect to `apt install` it, but the GNUstep packages in Debian and Ubuntu are built with GCC's Objective-C runtime, which has neither ARC nor blocks. Kamo uses both everywhere, so those packages cannot build it.
+
+Instead, the toolchain is built from source into `/usr/local`: clang from your distribution, then libobjc2 (the modern runtime), libdispatch, GNUstep Make and GNUstep Base. The Kamo repository ships a script that does all of it:
+
+```sh title="Terminal"
+git clone https://github.com/korastrip/Kamo.git
+cd Kamo
+sudo scripts/install-toolchain-debian.sh
+```
+
+The script takes a few minutes. If you would rather keep your machine clean, the same recipe is available as a Docker image. The [Linux toolchain](/docs/linux) page explains both options, what gets installed and how to write code that works on both platforms.
+
+## Installing Kamo
+
+Clone the repository, build it and install it. Installing puts two things under `/usr/local`: the framework itself (headers, static libraries and a CMake package that applications find with `find_package(Kamo)`) and the `kamo` command.
+
+```sh title="Terminal"
+git clone https://github.com/korastrip/Kamo.git
+cd Kamo
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+sudo cmake --install build
+```
+
+Check that the CLI is on your `PATH`:
+
+```sh title="Terminal"
+kamo --version
+```
+
+<Callout type="tip">The build also compiles the test suites. Add `-DKAMO_BUILD_TESTS=OFF` to the first `cmake` command if you only want the framework and the CLI. To install somewhere other than `/usr/local`, add `-DCMAKE_INSTALL_PREFIX=$HOME/.local`.</Callout>
+
+On Linux, run these commands with clang as the compiler. The Docker toolchain image sets `CC=clang` for you; on a regular machine, export it before configuring:
+
+```sh title="Terminal"
+export CC=clang CXX=clang++
+```
+
+### Where an application finds Kamo
+
+Every application has its own `CMakeLists.txt`, and it looks for Kamo in this order:
+
+1. A local checkout, when the `KAMO_PATH` CMake variable is set. `kamo new blog --kamo-path ../Kamo` stores that path for you. This is the right choice when you are working on Kamo itself.
+2. An installed copy, found with `find_package(Kamo CONFIG)`. This is what you get after `sudo cmake --install build`.
+3. A copy downloaded from GitHub at configure time with CMake's `FetchContent`, at the branch or tag in `KAMO_GIT_REF` (`main` unless you passed `--kamo-ref`).
+
+So you don't strictly have to install the framework: an application builds without it, at the cost of a download and a full Kamo build the first time. You do need the `kamo` binary somewhere on your `PATH`, though, and installing is the easiest way to get it.
+
+## Creating an application
+
+Create a new application with `kamo new`:
+
+```sh title="Terminal"
+kamo new blog
+cd blog
+```
+
+The name you give (`blog`) becomes the directory, the CMake project and the executable. It must start with a letter and contain only letters, digits, `_` and `-`. You can also pass a path, such as `kamo new ~/code/blog`; the last component names the application.
+
+`kamo new` writes a working application: routes, middleware, a controller, templates, a page written in Objective-C with [KamoHTML](/docs/kamo-html), a `User` model with its migration, a `.env` file with a fresh `APP_KEY`, a `Dockerfile` and a `Caddyfile`. The [directory structure](/docs/directory-structure) page walks through every file.
+
+The `.env` file is already filled in for development. You can read about every variable on the [configuration](/docs/configuration) page.
+
+## Running migrations
+
+The new application has one migration, which creates the `users` table. Run it:
+
+```sh title="Terminal"
+kamo migration:run
+```
+
+The first command you run inside an application also configures and builds it with CMake in `build/debug`, so it takes longer than the next ones (and longer still when Kamo is downloaded from GitHub). Then the migration creates the SQLite database at `database/app.sqlite3`:
+
+```text
+Migrated Migration_20261218120000_CreateUsers
+```
+
+Migrations are covered in depth on the [migrations](/docs/migrations) page.
+
+## Starting the development server
+
+Start the server with `kamo serve`:
+
+```sh title="Terminal"
+kamo serve --watch
+```
+
+Open [http://127.0.0.1:3333](http://127.0.0.1:3333). You should see the welcome page, rendered from `resources/views/home.kamo` by `HomeController`. The application also answers on `/html` (a page written in Objective-C) and `/health` (a small JSON response).
+
+With `--watch`, `kamo` watches the Objective-C sources under `app/`, `start/` and `database/`, plus `main.m` and `CMakeLists.txt`. When one changes, it stops the server, rebuilds and starts it again. If the build fails, the errors are printed and `kamo` keeps watching until you fix them.
+
+Templates in `resources/views` don't need a rebuild at all: in development, the view engine notices changed files and reloads them on the next request.
+
+Press Ctrl-C to stop the server. To listen on another port or interface, pass `--port` and `--host`:
+
+```sh title="Terminal"
+kamo serve --watch --port 8080 --host 0.0.0.0
+```
+
+<Callout type="note">The generated `.env` sets `HOST=127.0.0.1`, so the development server only accepts connections from your own machine. Set `HOST=0.0.0.0` (or pass `--host 0.0.0.0`) to reach it from another device or from outside a container.</Callout>
+
+### Without the CLI
+
+`kamo` is a convenience, not a requirement. Everything it does is CMake plus the application binary, so these commands are equivalent to the ones above:
+
+```sh title="Terminal"
+cmake -S . -B build/debug -G Ninja
+cmake --build build/debug
+./build/debug/blog migration:run
+./build/debug/blog serve
+```
+
+Run the binary from the project root: it reads `.env`, `resources/` and `public/` from the current directory.
+
+## Editor support
+
+The generated `CMakeLists.txt` turns on `CMAKE_EXPORT_COMPILE_COMMANDS`, so `build/debug/compile_commands.json` exists after the first build. Point clangd (or any editor that reads a compilation database) at it to get completion and diagnostics for Kamo's headers. You can also open the project directory in CLion, which understands `CMakeLists.txt` directly.
+
+## Next steps
+
+Your application is running. From here:
+
+- Read the [directory structure](/docs/directory-structure) to know where things go, and the [configuration](/docs/configuration) page for `.env`.
+- Add your first pages with [routing](/docs/routing), [controllers](/docs/controllers) and [views](/docs/views).
+- Store data with [models](/docs/models) and [migrations](/docs/migrations).
+- Try the generators: `kamo make:controller post --resource` and `kamo make:model post --migration`. The [Kamo CLI](/docs/cli) page lists every command.
+- When you are ready to ship, follow the [deployment](/docs/deployment) guide.

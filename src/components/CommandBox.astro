@@ -1,0 +1,26 @@
+---
+interface Props { command: string }
+const { command } = Astro.props;
+---
+<div class="flex h-12 items-center gap-4 border border-line bg-surface pl-4 pr-2 font-mono text-sm">
+  <span class="select-none text-faint">$</span>
+  <span class="text-ink">{command}</span>
+  <button
+    type="button"
+    class="ml-4 grid size-8 place-items-center text-faint transition-colors hover:text-ink"
+    aria-label="Copy command"
+    data-copy={command}
+  >
+    <svg viewBox="0 0 20 20" class="size-4" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="7" width="10" height="10" /><path d="M13 7V3H3v10h4" /></svg>
+  </button>
+</div>
+
+<script>
+  document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(button.dataset.copy ?? '');
+      button.classList.add('text-accent');
+      setTimeout(() => button.classList.remove('text-accent'), 1200);
+    });
+  });
+</script>

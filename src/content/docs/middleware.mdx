@@ -1,0 +1,311 @@
+---
+title: Middleware
+description: Run code before and after your handlers, globally or on specific routes, and use the middleware that ships with Kamo.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Middleware wraps the handling of a request. Each middleware receives the request context and a `next` block: code before `next()` runs on the way in, code after it runs on the way out, and not calling `next()` at all ends the request early. Logging, static files, sessions, CSRF checks and authentication are all middleware in Kamo.
+
+Middleware is registered in `start/kernel.m`, in a function that `main.m` calls at boot:
+
+```objc title="start/kernel.m"
+#import <Kamo/Kamo.h>
+
+void KamoRegisterMiddleware(KamoApplication *app) {
+    // Global middleware, run in this order for every request.
+    [app use:[KamoRequestLoggerMiddleware new]];
+    [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
+    [app use:[KamoMethodSpoofingMiddleware new]];
+
+    // Named middleware, for routes and groups.
+    [app registerMiddleware:[KamoRequireAuthMiddleware middleware] named:@"auth"];
+}
+```
+
+## Writing middleware
+
+### Middleware classes
+
+A middleware is any object that adopts the `KamoMiddleware` protocol, which has a single method. Generate one with the CLI:
+
+```sh
+kamo make:middleware require_admin
+```
+
+This creates `app/Middleware/RequireAdminMiddleware.h` and `.m` and prints the line to register it. Fill in `handle:next:`:
+
+```objc title="app/Middleware/RequireAdminMiddleware.m"
+#import "RequireAdminMiddleware.h"
+#import "app/Models/User.h"
+
+@implementation RequireAdminMiddleware
+
+- (void)handle:(KamoContext *)ctx next:(KamoNext)next {
+    User *user = (User *)ctx.auth.user;
+    if (!user.isAdmin) {
+        KamoAbort(403, @"Administrators only");
+    }
+    next();
+}
+
+@end
+```
+
+`KamoAbort` raises an exception that the application turns into a 403 response, so the code after it never runs. You can also write the response yourself and return without calling `next()`, as shown in [short-circuiting](#short-circuiting).
+
+### Block middleware
+
+For small things, a block is enough. `useBlock:` registers one globally, and `KamoBlockMiddleware` wraps one in an object so it can be named or attached to a route:
+
+```objc
+[app useBlock:^(KamoContext *ctx, KamoNext next) {
+    next();
+    [ctx.response header:@"X-Powered-By" value:@"Kamo"];
+}];
+
+KamoBlockMiddleware *noIndex = [KamoBlockMiddleware middlewareWithBlock:^(KamoContext *ctx, KamoNext next) {
+    next();
+    [ctx.response header:@"X-Robots-Tag" value:@"noindex"];
+}];
+[app registerMiddleware:noIndex named:@"noindex"];
+```
+
+### Before and after
+
+Everything before `next()` runs before the route handler; everything after runs once the handler (and every middleware after this one) has finished, with `ctx.response` holding the response:
+
+```objc
+- (void)handle:(KamoContext *)ctx next:(KamoNext)next {
+    NSDate *start = [NSDate date];
+    next();
+    double ms = -[start timeIntervalSinceNow] * 1000;
+    [ctx.response header:@"Server-Timing" value:[NSString stringWithFormat:@"app;dur=%.1f", ms]];
+}
+```
+
+Code after `next()` runs **even when something further down raised an exception**. Exceptions are caught inside each `next()`: the error response (404, 500, a validation redirect...) is written into `ctx.response`, and `next()` returns normally. This is what lets the session middleware save the session and the logger log the status of a request that failed. Headers and cookies set before the error are kept; only the body, the file and the `Location` header are reset.
+
+### Short-circuiting
+
+A middleware that does not call `next()` stops the request there: no other middleware and no handler runs, and the response is sent as it stands.
+
+```objc
+- (void)handle:(KamoContext *)ctx next:(KamoNext)next {
+    if ([[KamoEnv sharedEnv] boolean:@"MAINTENANCE" default:NO]) {
+        [[ctx.response status:503] header:@"Retry-After" value:@"600"];
+        [ctx.response html:@"<h1>Back in a few minutes</h1>"];
+        return;
+    }
+    next();
+}
+```
+
+If you return without writing anything, the client gets an empty `204 No Content`. Calling `next()` a second time does nothing except log a warning.
+
+### Sharing data with handlers
+
+Use `ctx.locals`, a per-request mutable dictionary, to hand values to later middleware, to handlers and to views. Every entry in `ctx.locals` is visible in templates rendered with `[ctx view:with:]`:
+
+```objc
+- (void)handle:(KamoContext *)ctx next:(KamoNext)next {
+    ctx.locals[@"locale"] = [ctx.request header:@"accept-language"] ?: @"en";
+    next();
+}
+```
+
+<Callout type="warning">One middleware instance serves every request, on several threads at once. Never keep per-request state in instance variables or properties: put it in `ctx.locals`. Configure middleware objects at boot and treat them as read-only afterwards.</Callout>
+
+## Registering middleware
+
+### Global middleware
+
+`use:` and `useBlock:` add middleware that runs for **every** request, in registration order, including requests that match no route. Global middleware runs before routing, which is why method spoofing and static files must be global: they need to act before the router picks a route. While it runs, `ctx.route` is `nil` and `ctx.params` is empty.
+
+```objc
+[app use:[KamoRequestLoggerMiddleware new]];
+[app useBlock:^(KamoContext *ctx, KamoNext next) {
+    next();
+}];
+```
+
+### Named middleware
+
+Middleware you only want on some routes is registered under a name, then referred to by that name:
+
+```objc
+[app registerMiddleware:[RequireAdminMiddleware new] named:@"admin"];
+```
+
+Registering another object under the same name replaces the previous one. `[app middlewareNamed:@"admin"]` returns the registered object.
+
+### Route, group and resource middleware
+
+Attach middleware with `middleware:`, on a route, a group or a resource. Each entry is either a registered name or a middleware object:
+
+```objc
+[[router get:@"/dashboard" action:@"DashboardController#index"] middleware:@[@"auth"]];
+
+[[[router group:^{
+    [router get:@"/" action:@"Admin_DashboardController#index"];
+    [router resource:@"users" controller:@"Admin_UsersController"];
+}] prefix:@"/admin"] middleware:@[@"auth", @"admin"]];
+
+[[router resource:@"posts" controller:@"PostsController"] middleware:@[@"auth"]];
+
+[[router get:@"/sitemap.xml" action:@"SitemapController#show"] middleware:@[[CacheForAnHourMiddleware new]]];
+```
+
+Names are resolved when a request arrives, so the order of `registerMiddleware:named:` and route definitions does not matter. A name that was never registered fails the request with a 500 that names it:
+
+```text
+Unknown middleware "admn" on route /admin (register it with registerMiddleware:named:)
+```
+
+## The pipeline
+
+For each request, middleware runs in this order:
+
+```text
+global middleware, in registration order          every request, before routing
+  -> router: 404, or 405 with an Allow header
+  -> group middleware, outermost group first
+  -> the route's own middleware, in order
+  -> handler block or controller action
+  -> the return value is sent as the response
+```
+
+The order is an onion: the first middleware registered is the first to see the request and the last to see the response. Route middleware runs inside the global chain, so a global middleware's "after" code sees the final response, error pages included.
+
+`route.middleware` returns the effective list for a route (group middleware first), which helps when debugging.
+
+## Built-in middleware
+
+### Request logger
+
+`KamoRequestLoggerMiddleware` logs one line per request at the `info` level once it has been handled:
+
+```text
+2026-12-18T20:30:00Z INFO  GET /posts 200 1.2ms
+```
+
+Register it first so the duration covers the whole pipeline. Lines go through [KamoLogger](/docs/errors#logging), so `LOG_LEVEL=warn` silences them.
+
+```objc
+[app use:[KamoRequestLoggerMiddleware new]];
+```
+
+### Static files
+
+`KamoStaticFilesMiddleware` serves files from a directory, before routing. `middlewareForApplication:` serves `public/` under `app.rootPath`:
+
+```objc
+[app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
+```
+
+`/css/app.css` is answered with `public/css/app.css`. When no file matches, the request continues to the next middleware and the router, so your routes and your static files share the URL space. In detail:
+
+- Only `GET` and `HEAD` requests are considered.
+- The `Content-Type` comes from the file extension.
+- A directory serves its `index.html`, unless `serveIndexFiles` is `NO`.
+- Responses carry an `ETag` and a `Last-Modified` header, and a matching `If-None-Match` gets a `304 Not Modified`.
+- Paths containing `..`, dotfiles (except `.well-known`) and symbolic links that lead outside the directory are never served.
+
+Two properties change its behaviour:
+
+```objc
+KamoStaticFilesMiddleware *assets = [[KamoStaticFilesMiddleware alloc] initWithDirectory:@"/srv/blog/assets"];
+assets.cacheControl = @"public, max-age=31536000, immutable";   // default: public, max-age=0, must-revalidate
+assets.serveIndexFiles = NO;                                     // default: YES
+[app use:assets];
+```
+
+The default `Cache-Control` makes browsers revalidate every time with the `ETag`, which is cheap and always correct. Use a long `max-age` only for fingerprinted files whose name changes when their content does. A relative path given to `initWithDirectory:` is resolved against the current working directory, not `app.rootPath`.
+
+<Callout type="tip">In production you can let Caddy or nginx serve `public/` directly and keep the middleware as a fallback; it only costs a few file system checks per request.</Callout>
+
+### Method spoofing
+
+`KamoMethodSpoofingMiddleware` lets HTML forms reach `PUT`, `PATCH` and `DELETE` routes. For a `POST` request whose body (or, failing that, query string) has a `_method` field of `PUT`, `PATCH` or `DELETE`, in any case, it rewrites `request.method` before routing:
+
+```kamo
+<form method="POST" action="{{ route('posts.update', { id: post.id }) }}">
+  {{ csrfField }}
+  <input type="hidden" name="_method" value="PUT">
+  ...
+</form>
+```
+
+Other values and other request methods are left alone. It must be registered globally, because route middleware runs after the route was chosen:
+
+```objc
+[app use:[KamoMethodSpoofingMiddleware new]];
+```
+
+### CORS
+
+`KamoCORSMiddleware` adds Cross-Origin Resource Sharing headers so that browsers on other origins can call your API:
+
+```objc
+KamoCORSMiddleware *cors = [[KamoCORSMiddleware alloc] initWithAllowedOrigins:@[@"https://app.example.com"]];
+cors.allowCredentials = YES;
+cors.exposedHeaders = @[@"X-Total-Count"];
+[app use:cors];
+```
+
+For a request from an allowed origin, it sets `Access-Control-Allow-Origin` (and `Vary: Origin` when it echoes the origin). It answers preflight requests (`OPTIONS` with an `Access-Control-Request-Method` header) itself, with a `204` and the `Allow-Methods`, `Allow-Headers` and `Max-Age` headers, without reaching your routes. Requests without an `Origin` header, or from an origin that is not allowed, pass through untouched.
+
+| Property | Default | Notes |
+|----------|---------|-------|
+| `allowedOrigins` | from the initializer | Exact origins, compared case-insensitively, or `@"*"`. `[KamoCORSMiddleware new]` allows any origin. |
+| `allowedMethods` | `GET, HEAD, POST, PUT, PATCH, DELETE` | Sent in preflight responses. |
+| `allowedHeaders` | `nil` | `nil` echoes the preflight's `Access-Control-Request-Headers`. |
+| `exposedHeaders` | `nil` | Response headers the browser may read. |
+| `allowCredentials` | `NO` | Sends `Access-Control-Allow-Credentials: true` and echoes the origin instead of `*`, as browsers require. |
+| `maxAge` | `86400` | Preflight cache duration in seconds; `0` leaves the header out. |
+
+Register CORS as global middleware. Preflight requests use `OPTIONS`, which your routes usually do not accept, so as route middleware it would never see them: the router would answer 405 first.
+
+### Security middleware
+
+KamoSecurity provides the middleware for sessions, CSRF protection, security headers and authentication. They are global, except the last two, which are registered by name:
+
+| Middleware | Purpose |
+|------------|---------|
+| `KamoShieldMiddleware` | Security headers (`X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`...), optional HSTS and CSP. |
+| `KamoSessionMiddleware` | Loads and saves `ctx.session`, flash messages. See [sessions](/docs/sessions). |
+| `KamoCSRFMiddleware` | Rejects `POST`, `PUT`, `PATCH` and `DELETE` requests without a valid token. See [CSRF protection](/docs/csrf). |
+| `KamoAuthMiddleware` | Resolves the current user into `ctx.auth`, from the session or a bearer token. See [authentication](/docs/authentication). |
+| `KamoRequireAuthMiddleware` | Usually named `auth`: redirects guests to `/login`, or answers 401 to API clients. |
+| `KamoGuestMiddleware` | Usually named `guest`: sends logged-in users away from the login and register pages. |
+
+Their order matters: the session must come before CSRF and auth, and the global auth middleware before the named `auth` and `guest` ones.
+
+## A complete kernel
+
+This is the kernel `kamo new` generates. It is a good default for an application with HTML pages and logins:
+
+```objc title="start/kernel.m"
+#import <Kamo/Kamo.h>
+#import "app/Models/User.h"
+
+void KamoRegisterMiddleware(KamoApplication *app) {
+    // Global middleware, run in this order for every request.
+    [app use:[KamoRequestLoggerMiddleware new]];
+    [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];  // public/
+    [app use:[KamoMethodSpoofingMiddleware new]];                        // <input name="_method" value="DELETE">
+    [app use:[KamoShieldMiddleware middleware]];                         // security headers
+    [app use:[KamoSessionMiddleware middleware]];                        // ctx.session (SESSION_DRIVER)
+    [app use:[KamoCSRFMiddleware middleware]];                           // forms need {{ csrfField }}
+
+    // ctx.auth: resolves the logged-in user from the session or a bearer token.
+    KamoBlockUserProvider *users = [KamoBlockUserProvider
+        providerWithFindById:^id(id identifier) { return [User find:identifier]; }
+                   findByUID:^id(NSString *email) { return [User findBy:@"email" value:email]; }];
+    [app use:[KamoAuthMiddleware middlewareWithProvider:users]];
+
+    // Named middleware, for routes and groups: [route middleware:@[@"auth"]].
+    [app registerMiddleware:[KamoRequireAuthMiddleware middleware] named:@"auth"];
+    [app registerMiddleware:[KamoGuestMiddleware middleware] named:@"guest"];
+}
+```

@@ -1,0 +1,52 @@
+---
+import Logo from './Logo.astro';
+import ThemeToggle from './ThemeToggle.astro';
+
+interface Props { variant?: 'home' | 'docs' }
+const { variant = 'home' } = Astro.props;
+const path = Astro.url.pathname;
+const links = [
+  { href: '/docs/installation', label: 'Docs', active: path.startsWith('/docs') },
+  { href: 'https://github.com/korastrip/Kamo/tree/main/Examples/blog', label: 'Example' },
+  { href: 'https://github.com/korastrip/Kamo', label: 'GitHub' },
+];
+---
+<header class="sticky top-0 z-40 border-b border-line bg-paper/90 backdrop-blur">
+  <div class={variant === 'home' ? 'rule-container flex h-16 items-center gap-8 px-6 sm:px-8' : 'flex h-16 items-center gap-8 px-5 sm:px-8'}>
+    <a href="/" aria-label="Kamo home"><Logo /></a>
+    <nav class="hidden items-center gap-6 text-[0.95rem] md:flex">
+      {links.map((link) => (
+        <a
+          href={link.href}
+          class:list={['transition-colors hover:text-ink', link.active ? 'text-ink' : 'text-muted']}
+        >
+          {link.label}
+        </a>
+      ))}
+    </nav>
+    <div class="ml-auto flex items-center gap-2">
+      <button
+        type="button"
+        data-search-open
+        class="hidden h-9 w-44 items-center gap-2 border border-line bg-surface px-3 text-sm text-faint transition-colors hover:border-faint sm:flex"
+      >
+        <svg viewBox="0 0 20 20" class="size-4" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="9" cy="9" r="5.5" /><path d="m13 13 4 4" stroke-linecap="round" /></svg>
+        Search
+        <kbd class="ml-auto font-sans text-xs">⌘K</kbd>
+      </button>
+      <ThemeToggle />
+      <a
+        href="/docs/installation"
+        class="hidden h-9 items-center gap-2 bg-ink px-4 text-sm font-medium text-paper transition-opacity hover:opacity-90 sm:inline-flex"
+      >
+        Get started
+        <svg viewBox="0 0 16 16" class="size-3" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+      </a>
+      {variant === 'docs' && (
+        <button type="button" data-sidebar-open class="grid size-9 place-items-center text-muted md:hidden" aria-label="Open navigation">
+          <svg viewBox="0 0 20 20" class="size-5" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" stroke-linecap="round" /></svg>
+        </button>
+      )}
+    </div>
+  </div>
+</header>

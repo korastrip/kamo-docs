@@ -1,0 +1,224 @@
+---
+const lanes = 8;
+---
+<section class="rule-container" aria-label="Animated view of requests running on dispatch queues">
+  <div class="relative overflow-hidden bg-linear-to-br from-violet-600 via-violet-700 to-violet-800 text-white">
+    <div class="flex items-center gap-8 border-b border-white/15 px-6 py-4 font-mono text-xs sm:px-8">
+      <span><span class="text-white/60">workers</span> <span class="ml-1">{String(lanes).padStart(2, '0')}</span></span>
+      <span><span class="text-white/60">served</span> <span class="ml-1 tabular-nums" data-served>1,204,331</span></span>
+      <span class="hidden sm:inline"><span class="text-white/60">p50</span> <span class="ml-1 tabular-nums" data-p50>0.8 ms</span></span>
+      <span class="ml-auto hidden text-white/60 md:inline">com.kamo.http.workers</span>
+    </div>
+    <div class="grid md:grid-cols-[1.8fr_1fr]">
+      <canvas data-queue-canvas class="block h-[18rem] w-full" aria-hidden="true"></canvas>
+      <ol class="hidden border-l border-white/15 font-mono text-xs md:block" data-queue-log aria-hidden="true">
+        {Array.from({ length: lanes }, (_, i) => (
+          <li class="flex h-[2.25rem] items-center gap-4 px-6 whitespace-nowrap" data-lane={i}>
+            <span class="text-white/60">·</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+    <div class="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-white/15 px-6 py-4 text-xs text-white/75 sm:px-8">
+      <span class="flex items-center gap-2"><i class="block h-2.5 w-4 bg-violet-950/60"></i>handler</span>
+      <span class="flex items-center gap-2"><i class="block h-0.5 w-4 bg-violet-950/70"></i>I/O wait</span>
+      <span class="flex items-center gap-2"><i class="block h-2.5 w-4 bg-white"></i>dispatch_async</span>
+      <span class="flex items-center gap-2"><i class="block w-4 border-t border-dashed border-white"></i>group / notify</span>
+      <span class="flex items-center gap-2"><i class="block h-2.5 w-4 bg-violet-300/50"></i>SQLite</span>
+    </div>
+  </div>
+</section>
+
+<script>
+  type Kind = 'run' | 'io' | 'task' | 'db';
+  type Segment = { kind: Kind; start: number; end: number };
+  type Fork = { from: number; to: number; at: number; until: number };
+  type Lane = { segments: Segment[]; busyUntil: number; label: string; labelUntil: number; labelKind: string };
+
+  const canvas = document.querySelector<HTMLCanvasElement>('[data-queue-canvas]');
+  const logRows = Array.from(document.querySelectorAll<HTMLElement>('[data-queue-log] li'));
+  const servedEl = document.querySelector<HTMLElement>('[data-served]');
+  const p50El = document.querySelector<HTMLElement>('[data-p50]');
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  if (canvas) {
+    const ctx = canvas.getContext('2d')!;
+    const LANES = 8;
+    const ROW = 36;
+    const PX_PER_MS = 0.09;
+    const routes = [
+      'GET /', 'GET /posts', 'GET /posts/42', 'POST /posts', 'GET /api/posts', 'PATCH /posts/7',
+      'GET /login', 'POST /login', 'GET /about', 'DELETE /posts/3', 'GET /api/posts/12', 'GET /dashboard',
+    ];
+    const lanes: Lane[] = Array.from({ length: LANES }, () => ({ segments: [], busyUntil: 0, label: '', labelUntil: 0, labelKind: '' }));
+    const forks: Fork[] = [];
+    let served = 1204331;
+    let width = 0;
+    let height = 0;
+    let workerCounter = 4800;
+
+    const rand = (a: number, b: number) => a + Math.random() * (b - a);
+    const pick = <T,>(list: T[]) => list[Math.floor(Math.random() * list.length)];
+
+    function resize() {
+      const rect = canvas!.getBoundingClientRect();
+      const dpr = window.devicePixelRatio || 1;
+      width = rect.width;
+      height = rect.height;
+      canvas!.width = Math.round(width * dpr);
+      canvas!.height = Math.round(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function schedule(laneIndex: number, now: number) {
+      const lane = lanes[laneIndex];
+      let t = Math.max(now, lane.busyUntil) + rand(150, 1400);
+      const start = t;
+      const route = pick(routes);
+      const id = `w${++workerCounter}`;
+      const parts: Segment[] = [];
+      const run1 = rand(250, 900);
+      parts.push({ kind: 'run', start: t, end: t + run1 });
+      t += run1;
+      if (Math.random() < 0.7) {
+        const db = rand(200, 600);
+        parts.push({ kind: 'db', start: t, end: t + db });
+        t += db;
+      }
+      if (Math.random() < 0.5) {
+        const io = rand(500, 1800);
+        parts.push({ kind: 'io', start: t, end: t + io });
+        t += io;
+      }
+      // Sometimes fan work out to an idle lane and join it back.
+      if (Math.random() < 0.35) {
+        const other = lanes.findIndex((l, i) => i !== laneIndex && l.busyUntil < t);
+        if (other >= 0) {
+          const taskStart = t;
+          let tt = t;
+          const count = 1 + Math.floor(Math.random() * 3);
+          for (let i = 0; i < count; i++) {
+            const d = rand(250, 600);
+            lanes[other].segments.push({ kind: 'task', start: tt, end: tt + d });
+            tt += d + rand(60, 200);
+          }
+          lanes[other].busyUntil = tt;
+          forks.push({ from: laneIndex, to: other, at: taskStart, until: tt });
+          parts.push({ kind: 'io', start: t, end: tt });
+          t = tt;
+        }
+      }
+      const run2 = rand(150, 500);
+      parts.push({ kind: 'run', start: t, end: t + run2 });
+      t += run2;
+      lane.segments.push(...parts);
+      lane.busyUntil = t;
+      (lane as any).pending = { start, end: t, route, id };
+    }
+
+    function drawBlock(x: number, w: number, y: number, kind: Kind) {
+      if (w <= 0) return;
+      if (kind === 'io') {
+        ctx.fillStyle = 'rgba(46, 16, 101, 0.7)';
+        ctx.fillRect(x, y + ROW / 2 - 1, w, 2);
+        return;
+      }
+      const h = 11;
+      const top = y + (ROW - h) / 2;
+      if (kind === 'task') {
+        ctx.fillStyle = 'rgba(255,255,255,0.95)';
+        ctx.fillRect(x, top, w, h);
+        ctx.fillStyle = 'rgba(255,255,255,0.55)';
+        ctx.fillRect(x + 2, top + h, w, 2);
+      } else if (kind === 'db') {
+        ctx.fillStyle = 'rgba(196, 181, 253, 0.55)';
+        ctx.fillRect(x, top, w, h);
+      } else {
+        ctx.fillStyle = 'rgba(46, 16, 101, 0.6)';
+        ctx.fillRect(x, top, w, h);
+        ctx.fillStyle = 'rgba(46, 16, 101, 0.35)';
+        ctx.fillRect(x + 2, top + h, w, 2);
+      }
+    }
+
+    function frame(now: number) {
+      const span = width / PX_PER_MS;
+      const toX = (t: number) => width - (now - t) * PX_PER_MS;
+      ctx.clearRect(0, 0, width, height);
+
+      for (let i = 0; i < LANES; i++) {
+        const y = i * ROW;
+        ctx.fillStyle = 'rgba(255,255,255,0.07)';
+        ctx.fillRect(0, y + ROW - 0.5, width, 1);
+      }
+
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+      ctx.lineWidth = 1;
+      for (const fork of forks) {
+        for (const t of [fork.at, fork.until]) {
+          if (t > now) continue;
+          const x = Math.round(toX(t)) + 0.5;
+          if (x < 0) continue;
+          ctx.beginPath();
+          ctx.moveTo(x, fork.from * ROW + ROW / 2);
+          ctx.lineTo(x, fork.to * ROW + ROW / 2);
+          ctx.stroke();
+        }
+      }
+      ctx.setLineDash([]);
+
+      lanes.forEach((lane, i) => {
+        lane.segments = lane.segments.filter((s) => s.end > now - span);
+        for (const s of lane.segments) {
+          if (s.start > now) continue;
+          const x0 = toX(s.start);
+          const x1 = toX(Math.min(s.end, now));
+          drawBlock(Math.max(0, x0), x1 - Math.max(0, x0), i * ROW, s.kind);
+        }
+        const pending = (lane as any).pending as { start: number; end: number; route: string; id: string } | undefined;
+        if (!pending || pending.end < now) {
+          if (pending) {
+            served++;
+            if (servedEl) servedEl.textContent = served.toLocaleString('en-US');
+            (lane as any).pending = undefined;
+          }
+          if (lane.busyUntil <= now + 50) schedule(i, now);
+        }
+        const row = logRows[i];
+        if (row) {
+          const current = (lane as any).pending as typeof pending;
+          const active = current && current.start <= now;
+          const taskActive = lane.segments.some((s) => s.kind === 'task' && s.start <= now && s.end > now);
+          const key = active ? `${current!.id}|${current!.route}` : taskActive ? 'task' : 'idle';
+          if (row.dataset.key !== key) {
+            row.dataset.key = key;
+            row.innerHTML = active
+              ? `<span class="w-12 text-white/60">${current!.id}</span><span class="w-16 font-medium">running</span><span class="text-white/80">${current!.route}</span>`
+              : taskActive
+                ? `<span class="w-12 text-white/60">q${i}</span><span class="w-16 font-medium">async</span><span class="text-white/80">dispatch_group</span>`
+                : `<span class="text-white/40">·</span>`;
+          }
+        }
+      });
+      while (forks.length && forks[0].until < now - span) forks.shift();
+      if (p50El && Math.random() < 0.02) p50El.textContent = `${rand(0.6, 1.1).toFixed(1)} ms`;
+      requestAnimationFrame(frame);
+    }
+
+    resize();
+    window.addEventListener('resize', resize);
+    if (reduce) {
+      // A still frame: pre-fill the lanes and draw once.
+      const now = performance.now();
+      for (let i = 0; i < LANES; i++) schedule(i, now - 9000);
+      requestAnimationFrame((t) => {
+        frame(t);
+      });
+    } else {
+      const now = performance.now();
+      for (let i = 0; i < LANES; i++) schedule(i, now - rand(0, 4000));
+      requestAnimationFrame(frame);
+    }
+  }
+</script>

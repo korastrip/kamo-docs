@@ -1,0 +1,321 @@
+---
+title: Sessions
+description: Store data across requests in an encrypted cookie, in memory or in files, with flash messages and old input.
+---
+
+import Callout from '../../components/Callout.astro';
+
+HTTP is stateless, so anything you want to remember between two requests from the same visitor (who is logged in, a cart, a "post saved" message) has to live in a session. Kamo's sessions are attached to each request as `ctx.session`, persisted by a middleware, and identified by a cookie.
+
+By default the whole session is stored **in the cookie itself**, encrypted and authenticated with AES-256-GCM. There is nothing to set up and nothing to clean up, which suits most applications. When sessions grow larger than a cookie can hold, switch to the memory or file driver, which keep the data on the server and only put a signed session id in the cookie.
+
+[Authentication](/docs/authentication), [CSRF protection](/docs/csrf) and [validation](/docs/validation) all build on sessions.
+
+## Configuration
+
+Sessions are configured with environment variables, usually in your `.env` file:
+
+```dotenv title=".env"
+APP_KEY=base64:...
+SESSION_DRIVER=cookie
+SESSION_MAX_AGE=7200
+```
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SESSION_DRIVER` | `cookie` | `cookie`, `memory` or `file` |
+| `SESSION_FILE_PATH` | `<cwd>/tmp/sessions` | Directory used by the file driver |
+| `SESSION_MAX_AGE` | `7200` | Lifetime in seconds, counted from the last write |
+| `SESSION_COOKIE_SECURE` | `true` in production | Sets the `Secure` flag on the cookie |
+| `APP_KEY` | none | Encrypts cookie sessions and signs session ids |
+
+`APP_KEY` is required in production; without it, every request answers 500 and the log explains why. In development and tests, Kamo logs a warning and uses a temporary key, so sessions do not survive a restart. `kamo new` writes a key for you and `kamo key:generate` creates a new one. See [Hashing & Encryption](/docs/hashing-encryption#the-application-key) for the accepted formats.
+
+<Callout type="warning">
+Keep the same `APP_KEY` across deployments. Changing it invalidates every session, which logs everyone out.
+</Callout>
+
+### Drivers
+
+| Driver | Where the data lives | Good for |
+| --- | --- | --- |
+| `cookie` | In the cookie, encrypted (AES-256-GCM) and carrying its own expiry | Most applications. Nothing stored on the server. |
+| `memory` | A dictionary in the server process | Development, tests, single-process apps. Lost on restart, not shared between processes. |
+| `file` | One JSON file per session in `SESSION_FILE_PATH` | One server with a persistent disk. |
+
+The file driver creates its directory with mode `0700` and its files with mode `0600`, writes atomically (temporary file, then rename), and removes expired files when it reads them and on roughly 1% of writes.
+
+### The session cookie
+
+The cookie is named `kamo_session`. It is `HttpOnly`, `SameSite=Lax`, `Secure` in production, and has a `Max-Age` of `SESSION_MAX_AGE`. With the memory and file drivers, it holds the session id signed with `APP_KEY`; with the cookie driver, it holds the encrypted session.
+
+### Registering the middleware
+
+`KamoSessionMiddleware` loads the session before your handler and saves it afterwards. New applications register it in `start/kernel.m`:
+
+```objc title="start/kernel.m"
+void KamoRegisterMiddleware(KamoApplication *app) {
+    [app use:[KamoRequestLoggerMiddleware new]];
+    [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
+    [app use:[KamoMethodSpoofingMiddleware new]];
+    [app use:[KamoShieldMiddleware middleware]];
+    [app use:[KamoSessionMiddleware middleware]];   // ctx.session
+    [app use:[KamoCSRFMiddleware middleware]];      // needs the session
+    // ...
+}
+```
+
+The session middleware must come before the CSRF and auth middleware, which both read `ctx.session`.
+
+### Customizing the cookie
+
+`+middleware` reads the environment. For anything else, start from the same configuration and change it before creating the middleware:
+
+```objc title="start/kernel.m"
+KamoSessionConfig *config = [KamoSessionConfig configWithEnv:[KamoEnv sharedEnv]];
+config.cookieName = @"blog_session";
+config.cookieDomain = @".example.com";
+config.expireOnClose = YES;
+[app use:[[KamoSessionMiddleware alloc] initWithConfig:config]];
+```
+
+| Property | Default | Meaning |
+| --- | --- | --- |
+| `driver` | `SESSION_DRIVER` | `cookie`, `memory` or `file`. Ignored when `store` is set. |
+| `store` | `nil` | An explicit store object, see [custom stores](#custom-stores). |
+| `filePath` | `SESSION_FILE_PATH` | Directory for the file driver. |
+| `encrypter` | `nil` | The `KamoEncrypter` to use; `nil` means the one built from `APP_KEY`. |
+| `maxAge` | `SESSION_MAX_AGE` | Lifetime in seconds since the last write. |
+| `expireOnClose` | `NO` | `YES` drops `Max-Age`, so the cookie dies with the browser. Data on the server still expires after `maxAge`. |
+| `cookieName` | `kamo_session` | |
+| `cookiePath` | `/` | |
+| `cookieDomain` | `nil` | |
+| `cookieSecure` | `SESSION_COOKIE_SECURE` | |
+| `cookieSameSite` | `Lax` | |
+
+An unknown driver raises when the middleware is created.
+
+## Using the Session
+
+### Storing and reading values
+
+```objc
+[ctx.session set:@"cart" value:@[@12, @40]];
+
+id cart = [ctx.session get:@"cart"];
+NSString *theme = [ctx.session get:@"theme" default:@"light"];
+
+if ([ctx.session has:@"cart"]) {
+    // ...
+}
+
+[ctx.session remove:@"cart"];
+id coupon = [ctx.session pull:@"coupon"];   // read and remove
+
+NSDictionary *everything = [ctx.session all];
+[ctx.session clear];                       // remove every value and pending flash message
+```
+
+Setting a key to `nil` removes it.
+
+Values must be JSON-compatible, because every store serializes the session as JSON: `NSString`, `NSNumber`, `NSNull`, `NSArray` and `NSDictionary` with string keys. Anything else, such as a model object or an `NSDate`, raises `NSInvalidArgumentException` immediately, so you find out at the call site instead of on the next request. Store an id or a timestamp instead:
+
+```objc
+[ctx.session set:@"last_post_id" value:post.id];
+[ctx.session set:@"visited_at" value:@([NSDate date].timeIntervalSince1970)];
+```
+
+The keys `__flash` and `__t` are reserved for Kamo's bookkeeping.
+
+### When sessions are saved
+
+Kamo tracks changes. A session that was only read is not written back, so most requests cost nothing. A session that is in use is refreshed once a quarter of `maxAge` has passed, which makes the expiry sliding: an active visitor stays logged in, an idle one is logged out `maxAge` seconds after the last write.
+
+A brand-new session with nothing in it does not get a cookie. If you remove every value, the session is deleted and its cookie expired.
+
+A cookie that is forged, expired, or points to data the store no longer has, starts a fresh session with a new id. Kamo never adopts a session id it did not issue.
+
+## Flash Messages
+
+Flash data is stored for the next request only. It is the usual way to show a message after a redirect:
+
+```objc
+- (id)store:(KamoContext *)ctx {
+    // ... save the post
+    [ctx.session flash:@"notification" value:@"Post published!"];
+    [ctx redirectToRoute:@"posts.index" params:nil];
+    return nil;
+}
+```
+
+On the next request, the message is available in `ctx.session.flashMessages`, and in templates as `flash`. The `@flashMessage` tag renders its body only when the key is set:
+
+```kamo title="resources/views/layouts/main.kamo"
+@flashMessage('notification')
+  <p class="notice">{{ $message }}</p>
+@end
+```
+
+| Method | Effect |
+| --- | --- |
+| `flash:value:` | Stores a value for the next request. |
+| `flashAll:` | Merges a dictionary into the values flashed for the next request. |
+| `flashMessages` | What the previous request flashed (read-only). |
+| `pendingFlashMessages` | What this request has flashed so far. |
+| `reflash` | Keeps every message of the previous request for one more request. |
+| `reflashOnly:` / `reflashExcept:` | Keeps only some of them, or all but some. |
+
+`reflash` is useful when a request redirects again before the message is displayed:
+
+```objc
+if (!post.isPublished) {
+    [ctx.session reflash];
+    [ctx.response redirect:@"/drafts"];
+    return nil;
+}
+```
+
+## Old Input
+
+When a form fails, you usually redirect back to it and want the fields to keep what the user typed. That is "old input": the submitted values, flashed under the `old` key (`KamoSessionOldInputKey`).
+
+[Validation](/docs/validation) does this for you when `[ctx validate:]` fails. When you reject a form yourself, flash the input explicitly:
+
+```objc
+- (id)login:(KamoContext *)ctx {
+    NSDictionary *data = [ctx validate:[LoginValidator schema]];
+    if (![ctx.auth attemptWithUID:data[@"email"] password:data[@"password"]]) {
+        [ctx.session flash:@"error" value:@"Wrong email or password."];
+        [ctx.session flashOnly:@[@"email"]];
+        [ctx redirectToRoute:@"login" params:nil];
+        return nil;
+    }
+    // ...
+}
+```
+
+| Method | Flashes |
+| --- | --- |
+| `flashOnly:@[@"email"]` | Only these keys of the request input. |
+| `flashExcept:@[@"password"]` | The request input minus these keys. |
+| `flashInput:dict` | A dictionary of your choice. |
+
+The request input is query and body combined. Only JSON-compatible values are kept, so uploaded files are dropped.
+
+<Callout type="warning">
+`flashExcept:` only removes the top-level keys you list. Unlike validation, it does not strip password fields for you: always list them (`@[@"password", @"password_confirmation"]`), or prefer `flashOnly:`.
+</Callout>
+
+On the next request, read the values back with `old:`, which accepts dotted paths into nested input:
+
+```objc
+NSString *email = [ctx.session old:@"email"];
+NSString *city = [ctx.session old:@"address.city"];
+```
+
+In templates, use the `old()` helper:
+
+```kamo
+<input name="email" type="email" value="{{ old('email') }}">
+<input name="city" value="{{ old('address.city', 'Paris') }}">
+```
+
+## Regenerating and Destroying Sessions
+
+```objc
+[ctx.session regenerate];   // new id, same data
+[ctx.session destroy];      // forget everything, delete from the store, expire the cookie
+```
+
+Regenerate the id whenever the privileges attached to a session change, to prevent session fixation. `-[KamoAuth login:]` and `-logout` already do it for you. The old id is deleted from the store when the response is sent.
+
+`destroy` is for "delete my data" style actions. Values set after `destroy` in the same request are discarded.
+
+A few read-only properties describe the session's state:
+
+| Property | Meaning |
+| --- | --- |
+| `sessionId` | The 43-character id (256 random bits). Changes after `regenerate`. |
+| `isNew` | `YES` when no valid session came with the request. |
+| `isDirty` | `YES` once something changed. |
+| `isDestroyed` | `YES` after `destroy`. |
+| `previousSessionId` | The id the request came with, after `regenerate` or `destroy`. |
+
+## Sessions in Views
+
+The session middleware exposes these variables to every view rendered with `[ctx view:]`:
+
+| Variable | Value |
+| --- | --- |
+| `session` | The `KamoSession`. |
+| `flash` (alias `flashMessages`) | The previous request's flash messages, an empty dictionary if none. |
+| `old` | The previous request's old input, an empty dictionary if none. |
+
+```kamo
+@if(flash.error)
+  <p class="text-red-600">{{ flash.error }}</p>
+@end
+```
+
+## Custom Stores
+
+To keep sessions somewhere else, such as a shared database or Redis, adopt the `KamoSessionStore` protocol and set it on the configuration. The cookie will carry the signed session id, and your store holds the data:
+
+```objc
+@interface DatabaseSessionStore : NSObject <KamoSessionStore>
+@end
+
+@implementation DatabaseSessionStore
+
+- (NSDictionary *)readSession:(NSString *)sessionId {
+    // Return the saved dictionary, or nil if unknown or expired.
+}
+
+- (BOOL)writeSession:(NSString *)sessionId data:(NSDictionary *)data
+              maxAge:(NSTimeInterval)maxAge error:(NSError **)error {
+    // Save `data` (JSON-compatible) so that it expires in maxAge seconds.
+}
+
+- (void)destroySession:(NSString *)sessionId {
+    // Delete it.
+}
+
+@end
+```
+
+```objc title="start/kernel.m"
+KamoSessionConfig *config = [KamoSessionConfig configWithEnv:[KamoEnv sharedEnv]];
+config.store = [DatabaseSessionStore new];
+[app use:[[KamoSessionMiddleware alloc] initWithConfig:config]];
+```
+
+One store instance serves every request, so it must be thread-safe. `KamoSessionIdIsValid(sessionId)` checks that an id has the shape of a Kamo id before you use it in a query or a file name.
+
+Stores that keep the whole session in the cookie, like the built-in cookie store, adopt `KamoCookieBackedSessionStore` instead and implement `encodeSession:data:maxAge:error:` and `decodeSessionFromCookie:sessionId:`.
+
+## Testing
+
+`[KamoSession session]` creates an empty session with a random id, which you can assign to a context in a unit test:
+
+```objc
+KamoSession *session = [KamoSession session];
+ctx.session = session;
+```
+
+To simulate a message flashed by a previous request, restore a session with a flash bag:
+
+```objc
+KamoSession *session = [[KamoSession alloc] initWithId:[KamoCrypto randomToken]
+                                                  data:@{@"__flash": @{@"notification": @"Saved"}}
+                                                 isNew:NO];
+```
+
+For end-to-end tests, prefer going through the application: send a request, then send the `Set-Cookie` value back as `Cookie` on the next one.
+
+## Limitations
+
+- **Cookie size.** Browsers cap cookies at about 4 KB, and the cookie store refuses anything larger (`maxCookieSize`, 4000 bytes by default). A session that no longer fits makes the request fail with a 500 and a clear log line, rather than silently dropping data. Store ids, not objects, or switch to the file driver.
+- **No server-side revocation with the cookie driver.** The data lives in the browser, so you cannot list or delete a user's sessions from the server. A copied cookie stays valid until it expires. Use a server-side store if you need "log out everywhere".
+- **Memory and file stores are local.** The memory store is lost on restart and not shared between processes; the file store needs every instance to see the same directory. Behind a load balancer, use the cookie driver or a custom shared store.
+- **No locking.** Two concurrent requests from the same visitor each load the session, and the last one to finish wins. Avoid relying on sessions for counters or anything that must not lose updates.
+- **One request, one thread.** A `KamoSession` belongs to its request. Do not share it with background work.

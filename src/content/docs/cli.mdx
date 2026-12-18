@@ -1,0 +1,359 @@
+---
+title: Kamo CLI
+description: Every command of the kamo command line tool, from creating an application to generators, migrations and your own commands.
+---
+
+import Callout from '../../components/Callout.astro';
+
+`kamo` is the command line tool that comes with the framework. It creates applications, builds and runs them during development, generates controllers, models and migrations with the right names in the right places, and runs database commands.
+
+It is a thin layer over two things you could use directly: CMake, which builds your application, and the application binary itself, which knows how to serve HTTP and run commands. `kamo` saves you from typing those commands, and from remembering where the build directory is.
+
+## Introduction
+
+To list every command, run `kamo` with no arguments or `kamo help`:
+
+```sh title="Terminal"
+kamo help
+```
+
+```text
+kamo 0.1.0 - the Kamo framework command line
+
+Usage:
+  kamo <command> [arguments] [options]
+  kamo help <command>
+
+Project:
+  new                  Create a new application
+  key:generate         Generate APP_KEY and write it to .env
+
+Development:
+  serve                Build the app and start the server
+  build                Compile the app (build/debug, or build/release)
+  routes               List the app's routes
+
+Database:
+  migration:run        Run pending migrations
+  ...
+```
+
+Every command has its own help screen, with its arguments and options. Ask for it with `--help` (or `-h`) after the command, or with `kamo help`:
+
+```sh title="Terminal"
+kamo serve --help
+kamo help make:controller
+```
+
+`kamo --version` (also `-v` or `kamo version`) prints the version. A mistyped command suggests the closest one:
+
+```text
+Unknown command 'serv'. Did you mean `kamo serve`? Run `kamo help` to list commands.
+```
+
+### Installation
+
+The CLI is built and installed together with the framework (`sudo cmake --install build` puts it in `/usr/local/bin`); see [installation](/docs/installation). To build only the CLI from a Kamo checkout:
+
+```sh title="Terminal"
+cmake -S . -B build -G Ninja
+cmake --build build --target kamo
+```
+
+The binary only needs Foundation: it doesn't link the framework, and the project templates are embedded in it, so you can copy `build/Sources/kamo-cli/kamo` anywhere on your `PATH` and it will work from any directory.
+
+### How kamo finds your application
+
+Every command that acts on an application (all of them except `new`, `help`, `--version` and `key:generate --show`) looks for the project root in the current directory, then in its parents. The root is the first directory that contains both `CMakeLists.txt` and `start/routes.m`. So you can run `kamo migration:run` from `app/Controllers` and it does the right thing.
+
+### Exit codes and output
+
+`kamo` exits with `0` on success, `1` when the command failed, and `2` for a usage error (an unknown command, a missing argument, an invalid option). Commands that run your application return the application's own exit code.
+
+Output is colored when it goes to a terminal. Set the `NO_COLOR` environment variable to turn colors off.
+
+## Project commands
+
+### kamo new
+
+```sh title="Terminal"
+kamo new <name> [--kamo-path <dir>] [--kamo-ref <ref>] [--force]
+```
+
+Creates a new application in the directory `<name>`. The name may be a path (`kamo new ~/code/blog`); its last component names the application, the CMake project and the executable. It must start with a letter and contain only letters, digits, `_` and `-`.
+
+| Option | Description |
+|---|---|
+| `--kamo-path <dir>` | Build against a local Kamo checkout instead of an installed or downloaded copy. The directory must contain `Sources/Kamo/Kamo.h`. |
+| `--kamo-ref <ref>` | The Git tag or branch to download from GitHub when Kamo is neither local nor installed. Default: `main`. |
+| `-f`, `--force` | Write into a directory that is not empty, overwriting files with the same names. |
+
+`kamo new` refuses to write into a directory that already has files in it, unless you pass `--force`. Running it with `--force` over an existing application refreshes the generated files without adding a second users migration.
+
+`--kamo-path` is stored as the default value of the `KAMO_PATH` CMake variable in the generated `CMakeLists.txt`. An absolute path is stored as is. A relative path is stored relative to the new application, so `kamo new blog --kamo-path ..` run from `Examples/` stores `../..`, and the project keeps working if you move both directories together. To switch such an application back to an installed or downloaded Kamo, configure it with an empty value: `cmake -S . -B build/debug -DKAMO_PATH=`.
+
+The [directory structure](/docs/directory-structure) page describes every generated file.
+
+### kamo key:generate
+
+```sh title="Terminal"
+kamo key:generate [--show] [--force]
+```
+
+Generates a new application key, `base64:` followed by 32 random bytes from `/dev/urandom`, and writes it to `.env` as `APP_KEY`. The existing `APP_KEY` line is replaced in place, keeping every other line, comment and `export` prefix; when there is none, the line is appended. A missing `.env` is created from `.env.example` first.
+
+| Option | Description |
+|---|---|
+| `--show` | Print a new key and write nothing. Works outside an application. |
+| `-f`, `--force` | Replace an existing, non-empty key. |
+
+Without `--force`, an existing key is kept and the command fails, because replacing it logs everyone out and makes encrypted values unreadable. See [the application key](/docs/configuration#the-application-key).
+
+## Development commands
+
+### kamo serve
+
+```sh title="Terminal"
+kamo serve [--watch] [--port N] [--host H]
+```
+
+Builds the application and starts its server. The first time, it configures a CMake build directory in `build/debug` (with Ninja when `ninja` is on your `PATH`, in Debug mode). Then it builds the application target and runs `build/debug/<name> serve` from the project root, so that `.env`, `resources/` and `public/` are found.
+
+| Option | Description |
+|---|---|
+| `-w`, `--watch` | Rebuild and restart the server when a source file changes. |
+| `--port <N>` | The port to listen on, from 1 to 65535. Default: `PORT` from the environment or `.env`, then 3333. |
+| `--host <H>` | The interface to bind. Default: `HOST` from the environment or `.env`, then `0.0.0.0`. |
+
+The build runs quietly: its output goes to `build/debug/kamo-build.log` and is printed only when the build fails. Ctrl-C (and SIGTERM or SIGHUP) is passed on to your application, which shuts down cleanly; `kamo serve` then exits with 0.
+
+### Watching for changes
+
+With `--watch`, `kamo` checks the modification dates of these files every 0.4 seconds:
+
+- `.m`, `.h` and `.c` files under `app/`, `start/` and `database/`,
+- `main.m`,
+- every `CMakeLists.txt` in those places, and the one at the root.
+
+When a file is added, removed or modified, `kamo` waits for the changes to settle (editors often write several files in a row), stops the server (SIGTERM, then SIGKILL after 5 seconds), rebuilds and starts it again. If the build fails, the errors are printed and `kamo` keeps watching: fix the code and save, and it tries again. If your application exits on its own, `kamo` reports the exit status and starts it again on the next change.
+
+Templates in `resources/views` and files in `public/` are not watched, because they don't need a rebuild: in debug mode the view engine reloads changed templates on the next request, and static files are read from disk on every request.
+
+### kamo build
+
+```sh title="Terminal"
+kamo build [--release]
+```
+
+Configures (the first time) and builds the application without running it. Unlike `serve`, the full build output is shown.
+
+| Option | Description |
+|---|---|
+| `--release` | An optimized build (`CMAKE_BUILD_TYPE=Release`) in `build/release` instead of `build/debug`. |
+
+The binary ends up at `build/debug/<name>` or `build/release/<name>`. To reconfigure from scratch, after changing CMake options or moving the project, delete the `build/` directory.
+
+### kamo routes
+
+```sh title="Terminal"
+kamo routes
+```
+
+Prints every route of the application, with its methods, pattern, name and handler:
+
+```text
+METHOD     PATTERN          NAME              HANDLER
+GET|HEAD   /                home              PostsController#index
+GET|HEAD   /about           about             closure
+GET|HEAD   /posts/:id       posts.show        PostsController#show
+POST       /posts           posts.store       PostsController#store
+PUT|PATCH  /posts/:id       posts.update      PostsController#update
+DELETE     /posts/:id       posts.destroy     PostsController#destroy
+```
+
+Routes handled by a block show `closure` as their handler.
+
+## Database commands
+
+These commands are provided by the ORM: `kamo` builds your application and passes the command to it. They use the database configured by `DB_PATH`. The [migrations](/docs/migrations) and [seeding](/docs/seeding) pages explain how to write migrations and seeders.
+
+| Command | Description |
+|---|---|
+| `kamo migration:run` | Run the pending migrations, as a new batch. |
+| `kamo migration:rollback [--force]` | Roll back the last batch. |
+| `kamo migration:status` | List every migration with its batch, ran or pending. |
+| `kamo migration:reset [--force]` | Roll back every batch. |
+| `kamo migration:fresh [--seed] [--force]` | Drop every table, then run all migrations; with `--seed`, run the seeders too. |
+| `kamo db:seed [SeederClass ...]` | Run every seeder (sorted by class name), or only the classes given. |
+
+They print one line per migration or seeder (`Migrated Migration_20261218120100_CreatePosts`, `Rolled back …`, `Seeded DemoSeeder`) and exit with 0 on success, or 1 with the error on stderr.
+
+```sh title="Terminal"
+kamo migration:run
+kamo db:seed DemoSeeder
+DB_PATH=/tmp/blog-test.sqlite3 kamo migration:fresh --seed
+```
+
+<Callout type="warning">With `KAMO_ENV=production`, the destructive commands (`migration:rollback`, `migration:reset` and `migration:fresh`) refuse to run unless you pass `--force`. `migration:run` and `db:seed` don't need it.</Callout>
+
+## Generators
+
+Generators create files from templates, with names that follow the framework's conventions. They all:
+
+- take exactly one name, which may be written `blog_post`, `blog-post`, `blogPost` or `BlogPost` (it must start with a letter and contain only letters, digits, `_` and `-`);
+- refuse to write anything when one of their target files already exists, and list every conflict;
+- accept `-f`, `--force` to overwrite existing files.
+
+```text
+  exists    app/Controllers/PostsController.h
+  exists    app/Controllers/PostsController.m
+Nothing was written: 2 files already exist. Use --force to overwrite.
+```
+
+Files are written under the project root, wherever you run the command from. Since every `.m` under `app/` and `database/` is compiled automatically, a generated file is part of the next build without any further step.
+
+### make:controller
+
+```sh title="Terminal"
+kamo make:controller <name> [--resource]
+```
+
+Creates `app/Controllers/<Name>Controller.h` and `.m`. The name is pluralized and suffixed: `post`, `Posts` and `posts_controller` all give `PostsController`.
+
+Without options, the controller has a single `index:` action. With `-r` or `--resource`, it has the seven RESTful actions: `index`, `create`, `store`, `show`, `edit`, `update` and `destroy`. The command prints the route line to add:
+
+```text
+  create    app/Controllers/PostsController.h
+  create    app/Controllers/PostsController.m
+
+Add to start/routes.m:
+    [router resource:@"posts" controller:@"PostsController"];
+```
+
+See [controllers](/docs/controllers).
+
+### make:model
+
+```sh title="Terminal"
+kamo make:model <name> [--migration]
+```
+
+Creates `app/Models/<Name>.h` and `.m`. The name is singularized (`posts` gives `Post`), and the generated `+tableName` returns the plural in snake case (`BlogPost` uses `blog_posts`). The model starts with `id`, `createdAt` and `updatedAt` properties.
+
+With `-m` or `--migration`, it also runs `make:migration create_<table>`, so `kamo make:model post -m` gives you `Post` and a migration that creates `posts`. See [models](/docs/models).
+
+### make:migration
+
+```sh title="Terminal"
+kamo make:migration <name>
+```
+
+Creates `database/migrations/Migration_<YYYYMMDDHHMMSS>_<Name>.m`, with the current UTC time. The name decides what is inside:
+
+- `create_posts` or `CreatePostsTable` gives `CreatePosts`, a migration that creates the `posts` table (with `id` and timestamps) in `up:` and drops it in `down:`.
+- Any other name, such as `add_slug_to_posts`, gives an empty `up:` and `down:`, with a commented example of `alterTable:`.
+
+The timestamp is always later than the newest existing migration, so migrations generated within the same second still run in the order you created them. A second migration with the same name part (`CreatePosts` twice) is refused. See [migrations](/docs/migrations).
+
+### make:middleware
+
+```sh title="Terminal"
+kamo make:middleware <name>
+```
+
+Creates `app/Middleware/<Name>Middleware.h` and `.m`: `auth` and `AuthMiddleware` both give `AuthMiddleware`. It prints the line that registers it under a name in `start/kernel.m`:
+
+```text
+Register it in start/kernel.m (import "app/Middleware/AuthMiddleware.h"):
+    [app registerMiddleware:[AuthMiddleware new] named:@"auth"];
+```
+
+See [middleware](/docs/middleware).
+
+### make:view
+
+```sh title="Terminal"
+kamo make:view <path>
+```
+
+Creates `resources/views/<path>.kamo`, a template that extends `layouts/main`. The path may use slashes or dots (`posts/index` or `posts.index`); each segment is converted to snake case, and `..` is refused. See [views](/docs/views).
+
+### make:validator
+
+```sh title="Terminal"
+kamo make:validator <name>
+```
+
+Creates `app/Validators/<Name>Validator.h` and `.m`: `create_post` gives `CreatePostValidator`. The class has a `+schema` method that builds a `KamoV.object(...)` schema once and caches it, ready for `[ctx validate:[CreatePostValidator schema]]`. See [validation](/docs/validation).
+
+### make:seeder
+
+```sh title="Terminal"
+kamo make:seeder <name>
+```
+
+Creates `database/seeders/<Name>Seeder.m` (seeders have no header): `users` gives `UserSeeder`, with an empty `- (void)run:(KamoDatabase *)db` method. See [seeding](/docs/seeding).
+
+### make:component
+
+```sh title="Terminal"
+kamo make:component <name>
+```
+
+Creates a [KamoHTML](/docs/kamo-html) component in `app/Views/<Name>.h` and `.m`: `user_card` gives the function `KamoNode *UserCard(NSString *title, NSString *classes, KamoChildren body)`.
+
+Names that would clash with KamoHTML's tag functions, such as `Button` or `Header`, are refused, because the two functions could not coexist. Pick a more specific name, like `PrimaryButton`.
+
+## App commands
+
+Some commands are not implemented by `kamo` at all, but by your application binary. `kamo` builds the application (debug, quietly), then runs `build/debug/<name> <command> [arguments...]` from the project root, passes the arguments through unchanged and returns the application's exit code. These forwarded commands are `routes`, the `migration:*` commands and `db:seed`.
+
+You can run them without `kamo`, straight from the binary. This is what you do on a server, where you don't want a debug build:
+
+```sh title="Terminal"
+./build/release/blog migration:run
+./build/release/blog help
+```
+
+`help` on the binary lists its own commands, including the ones you registered.
+
+### Writing your own commands
+
+An application can register its own commands with `registerCommand:summary:handler:`, typically in `main.m`. The handler receives the arguments that follow the command name and returns the exit code:
+
+```objc title="main.m"
+int main(int argc, const char *argv[]) {
+    return KamoApplicationMain(argc, argv, ^(KamoApplication *app) {
+        [KamoORM registerCommandsWithApplication:app];
+
+        [app registerCommand:@"posts:prune-drafts"
+                     summary:@"Delete drafts older than N days (default 30)"
+                     handler:^int(KamoApplication *app, NSArray<NSString *> *arguments) {
+            NSInteger days = arguments.count ? arguments[0].integerValue : 30;
+            if (days <= 0) {
+                fprintf(stderr, "usage: posts:prune-drafts [days]\n");
+                return 2;
+            }
+            NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-days * 86400.0];
+            NSInteger deleted = [[[[Post query] where:@"published" equals:@NO]
+                                  where:@"created_at" op:@"<" value:cutoff] delete];
+            printf("Deleted %ld drafts\n", (long)deleted);
+            return 0;
+        }];
+
+        KamoRegisterMiddleware(app);
+        KamoRegisterRoutes(app.router);
+    });
+}
+```
+
+Run it through `kamo`, or with the binary directly, for example from cron:
+
+```sh title="Terminal"
+kamo posts:prune-drafts 60
+./build/release/blog posts:prune-drafts 60
+```
+
+`kamo` forwards every command that contains a `:` and doesn't start with `make:` or `key:`. Give your commands a name with a colon (`posts:prune-drafts`, not `prune`), or `kamo` reports them as unknown and you can only run them from the binary.
+
+An exception that escapes the handler prints `error: <name>: <reason>` on stderr and the command exits with 1.

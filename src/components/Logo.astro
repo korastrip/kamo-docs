@@ -1,0 +1,9 @@
+---
+import { logoSVG } from '../data/logo';
+interface Props { class?: string; wordmark?: boolean; px?: number }
+const { class: className = '', wordmark = true, px = 28 } = Astro.props;
+---
+<span class={`inline-flex items-center gap-2.5 ${className}`}>
+  <svg viewBox="0 0 32 32" width={px} height={px} class="shrink-0" aria-hidden="true" set:html={logoSVG()} />
+  {wordmark && <span class="text-[1.15rem] font-semibold tracking-tight text-ink">Kamo</span>}
+</span>

@@ -1,0 +1,59 @@
+---
+import Logo from './Logo.astro';
+
+const columns = [
+  {
+    title: 'Docs',
+    links: [
+      ['Installation', '/docs/installation'],
+      ['Routing', '/docs/routing'],
+      ['Views', '/docs/views'],
+      ['KamoHTML', '/docs/kamo-html'],
+      ['Models', '/docs/models'],
+    ],
+  },
+  {
+    title: 'Guides',
+    links: [
+      ['Authentication', '/docs/authentication'],
+      ['Validation', '/docs/validation'],
+      ['Migrations', '/docs/migrations'],
+      ['Deployment', '/docs/deployment'],
+      ['Linux toolchain', '/docs/linux'],
+    ],
+  },
+  {
+    title: 'Project',
+    links: [
+      ['GitHub', 'https://github.com/korastrip/Kamo'],
+      ['Example blog', 'https://github.com/korastrip/Kamo/tree/main/Examples/blog'],
+      ['Issues', 'https://github.com/korastrip/Kamo/issues'],
+      ['Contributing', '/docs/contributing'],
+      ['Docs source', 'https://github.com/korastrip/kamo-docs'],
+    ],
+  },
+];
+---
+<footer class="border-t border-line">
+  <div class="rule-container grid gap-12 px-6 py-16 sm:px-8 md:grid-cols-[1.5fr_1fr_1fr_1fr]">
+    <div>
+      <Logo />
+      <p class="mt-4 max-w-xs text-sm leading-relaxed text-muted">
+        A web framework for Objective-C. Built on Foundation, runs on macOS and Linux.
+      </p>
+    </div>
+    {columns.map((column) => (
+      <div>
+        <h2 class="text-sm font-medium">{column.title}</h2>
+        <ul class="mt-4 space-y-2.5 text-sm">
+          {column.links.map(([label, href]) => (
+            <li><a href={href} class="text-muted transition-colors hover:text-ink">{label}</a></li>
+          ))}
+        </ul>
+      </div>
+    ))}
+  </div>
+  <div class="rule-container border-t border-line px-6 py-6 text-xs text-faint sm:px-8">
+    MIT License · Kamo is an independent open source project.
+  </div>
+</footer>

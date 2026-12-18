@@ -1,0 +1,129 @@
+---
+import BaseLayout from './BaseLayout.astro';
+import SiteHeader from '../components/SiteHeader.astro';
+import { sidebar, flatSidebar } from '../data/sidebar';
+
+interface Props {
+  title: string;
+  description: string;
+  slug: string;
+  headings: { depth: number; slug: string; text: string }[];
+}
+
+const { title, description, slug, headings } = Astro.props;
+const toc = headings.filter((h) => h.depth === 2 || h.depth === 3);
+const index = flatSidebar.findIndex((item) => item.slug === slug);
+const previous = index > 0 ? flatSidebar[index - 1] : null;
+const next = index >= 0 && index < flatSidebar.length - 1 ? flatSidebar[index + 1] : null;
+const currentSection = flatSidebar[index]?.section;
+---
+<BaseLayout title={`${title} | Kamo`} description={description}>
+  <SiteHeader variant="docs" />
+
+  <div class="flex h-11 items-center gap-3 border-b border-line px-5 text-sm sm:px-8">
+    <span class="font-medium text-ink">Objective-C</span>
+    <span class="h-4 w-px bg-line"></span>
+    <span class="font-mono text-xs text-muted">0.1.x</span>
+  </div>
+
+  <div class="flex">
+    <aside
+      id="docs-sidebar"
+      class="fixed inset-y-0 left-0 z-50 w-72 -translate-x-full overflow-y-auto border-r border-line bg-paper px-6 pb-16 pt-6 transition-transform md:sticky md:top-16 md:z-0 md:h-[calc(100vh-4rem)] md:w-64 md:shrink-0 md:translate-x-0 lg:w-72 lg:px-8"
+    >
+      <button type="button" data-search-open class="mb-6 flex h-9 w-full items-center gap-2 border border-line bg-surface px-3 text-sm text-faint hover:border-faint">
+        <svg viewBox="0 0 20 20" class="size-4" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="9" cy="9" r="5.5" /><path d="m13 13 4 4" stroke-linecap="round" /></svg>
+        Search
+        <kbd class="ml-auto font-sans text-xs">⌘K</kbd>
+      </button>
+      <nav class="border-t border-line pt-4 text-[0.95rem]" aria-label="Documentation">
+        {sidebar.map((section) => (
+          <details class="group py-2" open={section.title === currentSection}>
+            <summary class="flex cursor-pointer list-none items-center justify-between py-1.5 font-medium text-ink [&::-webkit-details-marker]:hidden">
+              {section.title}
+              <svg viewBox="0 0 16 16" class="size-3 text-faint transition-transform group-open:rotate-90" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+            </summary>
+            <ul class="mt-1.5 border-l border-line">
+              {section.items.map((item) => (
+                <li>
+                  <a
+                    href={`/docs/${item.slug}`}
+                    aria-current={item.slug === slug ? 'page' : undefined}
+                    class:list={[
+                      '-ml-px block border-l py-1.5 pl-4 transition-colors',
+                      item.slug === slug
+                        ? 'border-accent text-accent'
+                        : 'border-transparent text-muted hover:border-faint hover:text-ink',
+                    ]}
+                  >
+                    {item.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </details>
+        ))}
+      </nav>
+    </aside>
+    <div id="sidebar-backdrop" class="fixed inset-0 z-40 hidden bg-black/40 md:hidden"></div>
+
+    <main class="min-w-0 flex-1 px-5 pb-24 pt-14 sm:px-10 lg:px-16 xl:px-24" data-pagefind-body>
+      <article class="mx-auto max-w-[46rem]">
+        <p class="mb-3 text-sm font-medium text-accent" data-pagefind-ignore>{currentSection}</p>
+        <h1 class="text-4xl font-medium tracking-[-0.025em] text-ink sm:text-[2.75rem]" data-pagefind-meta="title">{title}</h1>
+        <p class="mt-4 text-lg leading-relaxed text-muted">{description}</p>
+
+        {toc.length > 0 && (
+          <nav class="mt-10 border-l border-line pl-4 text-[0.95rem]" aria-label="On this page" data-pagefind-ignore>
+            <ul class="space-y-1.5">
+              {toc.map((heading) => (
+                <li class={heading.depth === 3 ? 'pl-4' : ''}>
+                  <a href={`#${heading.slug}`} class="text-muted transition-colors hover:text-ink">{heading.text}</a>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        )}
+
+        <div class="prose-kamo mt-4">
+          <slot />
+        </div>
+
+        <footer class="mt-20 border-t border-line pt-8" data-pagefind-ignore>
+          <div class="grid gap-4 sm:grid-cols-2">
+            {previous ? (
+              <a href={`/docs/${previous.slug}`} class="group border border-line p-4 transition-colors hover:border-accent">
+                <span class="text-xs text-faint">Previous</span>
+                <span class="mt-1 block font-medium text-ink group-hover:text-accent">{previous.label}</span>
+              </a>
+            ) : <span />}
+            {next && (
+              <a href={`/docs/${next.slug}`} class="group border border-line p-4 text-right transition-colors hover:border-accent">
+                <span class="text-xs text-faint">Next</span>
+                <span class="mt-1 block font-medium text-ink group-hover:text-accent">{next.label}</span>
+              </a>
+            )}
+          </div>
+          <a
+            href={`https://github.com/korastrip/kamo-docs/edit/main/src/content/docs/${slug}.mdx`}
+            class="mt-8 inline-block text-sm text-faint hover:text-ink"
+          >
+            Edit this page on GitHub
+          </a>
+        </footer>
+      </article>
+    </main>
+  </div>
+
+  <script>
+    const sidebar = document.getElementById('docs-sidebar')!;
+    const backdrop = document.getElementById('sidebar-backdrop')!;
+    const toggle = (open: boolean) => {
+      sidebar.classList.toggle('-translate-x-full', !open);
+      backdrop.classList.toggle('hidden', !open);
+    };
+    document.querySelector('[data-sidebar-open]')?.addEventListener('click', () => toggle(true));
+    backdrop.addEventListener('click', () => toggle(false));
+    sidebar.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'center' });
+  </script>
+</BaseLayout>

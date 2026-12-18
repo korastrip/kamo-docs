@@ -1,0 +1,62 @@
+---
+import '../styles/global.css';
+import Search from '../components/Search.astro';
+
+interface Props {
+  title: string;
+  description?: string;
+  defaultTheme?: 'light' | 'dark' | 'system';
+}
+
+const {
+  title,
+  description = 'Kamo is a small, batteries-included web framework for Objective-C. Routing, controllers, views, a SQLite ORM, sessions, auth and validation, on macOS and Linux.',
+  defaultTheme = 'system',
+} = Astro.props;
+const canonical = new URL(Astro.url.pathname, Astro.site);
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content={new URL('/og.png', Astro.site)} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#6d28d9" />
+    <script is:inline define:vars={{ defaultTheme }}>
+      const stored = localStorage.getItem('theme');
+      const theme = stored || defaultTheme;
+      const dark = theme === 'dark' || (theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.classList.toggle('dark', dark);
+    </script>
+  </head>
+  <body class="min-h-screen bg-paper text-ink">
+    <slot />
+    <Search />
+    <script>
+      // Copy buttons on every titled code block.
+      document.querySelectorAll<HTMLElement>('.code-figure').forEach((figure) => {
+        const caption = figure.querySelector('figcaption');
+        const code = figure.querySelector('pre');
+        if (!caption || !code || caption.querySelector('.copy-button')) return;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'copy-button';
+        button.textContent = 'Copy';
+        button.addEventListener('click', async () => {
+          await navigator.clipboard.writeText(code.innerText);
+          button.textContent = 'Copied';
+          setTimeout(() => (button.textContent = 'Copy'), 1500);
+        });
+        caption.append(button);
+      });
+    </script>
+  </body>
+</html>

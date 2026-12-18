@@ -1,0 +1,399 @@
+---
+title: Routing
+description: Map URLs to handler blocks and controller actions, with parameters, names, groups and resources.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Every request that reaches your application goes through the router. The router looks at the HTTP method and the path, picks the route that matches best, and hands the request to that route's handler: either an Objective-C block or a controller action such as `PostsController#show`.
+
+Routes live in `start/routes.m`. A new application defines a function, `KamoRegisterRoutes`, that `main.m` calls once at boot with `app.router`:
+
+```objc title="start/routes.m"
+#import <Kamo/Kamo.h>
+
+void KamoRegisterRoutes(KamoRouter *router) {
+    [[router get:@"/" action:@"HomeController#index"] as:@"home"];
+
+    [router get:@"/health" handler:^id(KamoContext *ctx) {
+        return @{@"status": @"ok"};
+    }];
+}
+```
+
+<Callout type="note">Register every route at boot, before the server starts. Matching is thread-safe and runs concurrently once the application is serving, but adding routes while requests are in flight is not supported.</Callout>
+
+## Basic routes
+
+### Block handlers
+
+The quickest way to answer a URL is a block. It receives a `KamoContext` (the request, the response, the route parameters and a few helpers) and returns the value to send:
+
+```objc
+[router get:@"/greeting" handler:^id(KamoContext *ctx) {
+    return @"Hello, world";
+}];
+```
+
+The return value becomes the response. A string that starts with `<` is sent as HTML, any other string as plain text, dictionaries and arrays as JSON, and a rendered view as HTML. Returning `nil` keeps whatever the handler already wrote on `ctx.response`, or sends `204 No Content` if it wrote nothing. The full set of rules is on the [responses](/docs/responses) page.
+
+### Controller routes
+
+Block handlers are fine for small endpoints. For anything bigger, point the route at a controller action with a `"Class#method"` string:
+
+```objc
+[router get:@"/posts" action:@"PostsController#index"];
+[router post:@"/posts" action:@"PostsController#store"];
+```
+
+The class is looked up by name at request time, and the method is called as `- (id)index:(KamoContext *)ctx` on a new controller instance. If the class or the method does not exist, the request fails with a 500 whose message (shown in debug mode) names what is missing. See [controllers](/docs/controllers) for the details.
+
+A malformed action string (no `#`, or an empty side) raises `NSInvalidArgumentException` immediately, at boot.
+
+### Available methods
+
+The router has one method per HTTP verb, each in a block and a controller flavour:
+
+```objc
+[router get:@"/posts" handler:handler];
+[router post:@"/posts" handler:handler];
+[router put:@"/posts/:id" handler:handler];
+[router patch:@"/posts/:id" handler:handler];
+[router delete:@"/posts/:id" handler:handler];
+
+[router get:@"/posts" action:@"PostsController#index"];
+[router post:@"/posts" action:@"PostsController#store"];
+[router put:@"/posts/:id" action:@"PostsController#update"];
+[router patch:@"/posts/:id" action:@"PostsController#update"];
+[router delete:@"/posts/:id" action:@"PostsController#destroy"];
+```
+
+To accept several methods on one route, list them with `route:methods:`. Method names are case-insensitive:
+
+```objc
+[router route:@"/search" methods:@[@"GET", @"POST"] handler:^id(KamoContext *ctx) {
+    return @{@"query": [ctx.request input:@"q" default:@""]};
+}];
+
+[router route:@"/posts/:id/publish" methods:@[@"POST", @"PUT"] action:@"PostsController#publish"];
+```
+
+`any:handler:` registers a block for `GET`, `POST`, `PUT`, `PATCH`, `DELETE` and `OPTIONS`, which is handy for webhooks:
+
+```objc
+[router any:@"/webhooks/stripe" handler:^id(KamoContext *ctx) {
+    KamoLogInfo(@"%@ webhook received", ctx.request.method);
+    return nil;
+}];
+```
+
+<Callout type="note">There is no `any:action:` or `options:` shortcut. For a controller route on every method, or an `OPTIONS` route, use `route:methods:action:`.</Callout>
+
+### Forms and PUT, PATCH, DELETE
+
+HTML forms can only send `GET` and `POST`. To reach a `PUT`, `PATCH` or `DELETE` route from a form, send a `POST` with a hidden `_method` field. The `KamoMethodSpoofingMiddleware`, which new applications register in `start/kernel.m`, rewrites the request method before routing:
+
+```kamo
+<form method="POST" action="{{ route('posts.destroy', { id: post.id }) }}">
+  {{ csrfField }}
+  <input type="hidden" name="_method" value="DELETE">
+  <button>Delete</button>
+</form>
+```
+
+See [middleware](/docs/middleware#method-spoofing) for how it works.
+
+## Route parameters
+
+### Required parameters
+
+A segment that starts with `:` captures that part of the path. Read it with `[ctx param:]` or through the `ctx.params` dictionary:
+
+```objc
+[router get:@"/users/:id" handler:^id(KamoContext *ctx) {
+    return [User findOrFail:[ctx param:@"id"]];
+}];
+
+[router get:@"/posts/:post_id/comments/:comment_id" handler:^id(KamoContext *ctx) {
+    NSString *postId = ctx.params[@"post_id"];
+    NSString *commentId = ctx.params[@"comment_id"];
+    return @{@"post": postId, @"comment": commentId};
+}];
+```
+
+Parameters are always `NSString`. They come from `request.path`, which is already percent-decoded, so `/tags/caf%C3%A9` gives `café`. A parameter matches exactly one segment: `:id` never contains a `/`.
+
+### Optional parameters
+
+Add `?` after the name to make the last segment optional. When it is absent, `[ctx param:]` returns `nil`:
+
+```objc
+[router get:@"/archive/:year?" handler:^id(KamoContext *ctx) {
+    NSString *year = [ctx param:@"year"];
+    return year ? [NSString stringWithFormat:@"Posts from %@", year] : @"All posts";
+}];
+```
+
+This route answers both `/archive` and `/archive/2025`. Only the last segment of a pattern can be optional; registering `/:lang?/posts` raises `NSInvalidArgumentException`.
+
+### Wildcards
+
+A trailing `*` captures the rest of the path, slashes included, under the parameter name `*`:
+
+```objc
+[router get:@"/docs/*" handler:^id(KamoContext *ctx) {
+    NSString *page = ctx.params[@"*"];    // "/docs/http/routing" -> "http/routing"
+    return [ctx view:@"docs/page" with:@{@"page": page}];
+}];
+```
+
+The wildcard also matches nothing at all: `/docs` matches `/docs/*` with an empty string for `*`. A `*` anywhere but the last segment raises `NSInvalidArgumentException`.
+
+### Regular expression constraints
+
+Without a constraint, `:id` matches any segment, so `/users/latest` would reach the `/users/:id` route with `id` set to `latest`. Constrain a parameter with `where:matches:`:
+
+```objc
+[[router get:@"/users/:id" action:@"UsersController#show"] where:@"id" matches:@"[0-9]+"];
+
+[[[router get:@"/posts/:year/:slug" action:@"PostsController#archived"]
+    where:@"year" matches:@"[0-9]{4}"]
+    where:@"slug" matches:@"[a-z0-9-]+"];
+```
+
+The expression is anchored for you (it must match the whole segment) and uses `NSRegularExpression` syntax. When a value does not satisfy it, the route simply does not match and the router keeps looking; if nothing else matches, the client gets a 404. Constraints work on optional parameters too. An invalid expression raises `NSInvalidArgumentException` at boot.
+
+## How routes are matched
+
+The router does not stop at the first route that matches. It compares every candidate and keeps the most specific one, so registration order rarely matters:
+
+1. **Methods first.** Routes that do not accept the request method are ignored. `POST /posts/create` matches `POST /posts/:id` even if `GET /posts/create` exists.
+2. **Segment by segment.** At each position, a static segment beats a `:param`, which beats an optional `:param?`, which beats a `*` wildcard. So `GET /posts/create` reaches a `/posts/create` route before `/posts/:id`, whichever was registered first.
+3. **Shorter wins** when two patterns have the same kinds of segments up to the length of the shorter one.
+4. **First registered wins** when two routes are exactly as specific.
+
+A few more rules apply to every path:
+
+- Trailing and repeated slashes are ignored: `/posts/`, `//posts` and `/posts` are the same path, for patterns and for requests.
+- Paths are case-sensitive: `/Posts` does not match `/posts`.
+- The query string is never part of matching.
+
+### HEAD, 404 and 405
+
+A `HEAD` request matches any route that accepts `GET`. The handler runs as usual and the server sends the headers, including the real `Content-Length`, without the body. You do not need to register `HEAD` routes.
+
+When no route matches the path, the application answers `404 Not Found` with the message `Cannot GET /the/path`.
+
+When the path matches a route but not with this method, the application answers `405 Method Not Allowed` and sets an `Allow` header listing the methods that would work:
+
+```text
+DELETE /posts/7  ->  405 Method Not Allowed
+Allow: GET, HEAD, POST
+```
+
+Both errors go through the normal [error handling](/docs/errors), so they are JSON for API clients and an HTML page otherwise, and you can customise them with `app.errorHandler`.
+
+## Named routes
+
+Give a route a name with `as:` and build its URL from anywhere instead of hard-coding paths:
+
+```objc
+[[router get:@"/posts/:id" action:@"PostsController#show"] as:@"posts.show"];
+```
+
+`as:`, `where:matches:` and `middleware:` all return the route, so they chain in any order:
+
+```objc
+[[[[router get:@"/posts/:id/edit" action:@"PostsController#edit"]
+    as:@"posts.edit"]
+    where:@"id" matches:@"[0-9]+"]
+    middleware:@[@"auth"]];
+```
+
+### Generating URLs
+
+`urlFor:params:` fills the pattern with the parameters you pass. It is available on the router, on the context and, as `route()`, in templates:
+
+```objc
+NSString *url = [ctx urlFor:@"posts.show" params:@{@"id": post.id}];   // "/posts/12"
+
+[ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];         // 302 to /posts/12
+```
+
+```kamo
+<a href="{{ route('posts.show', { id: post.id }) }}">{{ post.title }}</a>
+```
+
+How parameters are used:
+
+- Values are converted to strings (`NSNumber` works) and percent-encoded: `@{@"id": @"a b/c"}` gives `/posts/a%20b%2Fc`.
+- Parameters that are not in the pattern go to the query string, with sorted keys: `[router urlFor:@"posts.index" params:@{@"page": @2, @"q": @"kamo"}]` gives `/posts?page=2&q=kamo`.
+- An optional parameter that is missing (or `nil`, `NSNull`, an empty string) is left out.
+- A wildcard accepts a string (`@"guides/intro"`) or an array of segments (`@[@"guides", @"intro"]`); each segment is encoded separately.
+
+`urlFor:params:` raises `NSInvalidArgumentException` when no route has that name or a required parameter is missing. Inside a request this ends as a 500, with the reason in debug mode:
+
+```text
+urlFor: route "posts.show" (/posts/:id) needs param "id"
+```
+
+<Callout type="tip">Names are unique by convention, not enforced: if two routes share a name, `urlFor` uses the first one registered.</Callout>
+
+## Route groups
+
+Groups apply a path prefix, a name prefix or middleware to several routes at once. Define the routes inside the block, then configure the group it returns:
+
+```objc
+[[[[router group:^{
+    [[router get:@"/" action:@"Admin_DashboardController#index"] as:@"dashboard"];
+    [[router get:@"/users" action:@"Admin_UsersController#index"] as:@"users"];
+}] prefix:@"/admin"] as:@"admin"] middleware:@[@"auth"]];
+```
+
+This defines `GET /admin` named `admin.dashboard` and `GET /admin/users` named `admin.users`, both behind the `auth` middleware. Like in Adonis, the group is configured after its block has run; the settings are applied to its routes when the router next builds its table.
+
+| Method | Effect |
+|--------|--------|
+| `prefix:` | Prepends a path: `/users` becomes `/admin/users`. Slashes are normalised, so `prefix:@"admin"` works too. |
+| `as:` | Prepends a name, adding the dot for you: `as:@"admin"` turns `users` into `admin.users`. Routes without a name stay unnamed. |
+| `middleware:` | Runs these middleware (registered names or objects) before the routes' own middleware. |
+
+### Nested groups
+
+Groups nest. Prefixes and name prefixes compose from the outermost group inward, and middleware runs outermost first, then inner groups, then the route's own:
+
+```objc
+[[[router group:^{
+    [[router group:^{
+        [[router get:@"/posts" action:@"ApiPostsController#index"] as:@"posts.index"];
+        [[[router post:@"/posts" action:@"ApiPostsController#store"] as:@"posts.store"] middleware:@[@"auth"]];
+    }] prefix:@"/v1"];
+}] prefix:@"/api"] as:@"api"];
+```
+
+The two routes are `GET /api/v1/posts` (`api.posts.index`) and `POST /api/v1/posts` (`api.posts.store`).
+
+### Parameters in prefixes
+
+A prefix may contain parameters; they are captured like any other:
+
+```objc
+[[router group:^{
+    [router get:@"/settings" action:@"TeamsController#settings"];
+}] prefix:@"/teams/:team"];
+```
+
+`[ctx param:@"team"]` holds the team slug in `TeamsController#settings`.
+
+## Resource routes
+
+Most models end up with the same seven routes: list, show, create, edit, and the three that change data. `resource:controller:` registers them in one line:
+
+```objc
+[router resource:@"posts" controller:@"PostsController"];
+```
+
+| Method | URI | Action | Route name |
+|--------|-----|--------|------------|
+| `GET` | `/posts` | `index` | `posts.index` |
+| `GET` | `/posts/create` | `create` | `posts.create` |
+| `POST` | `/posts` | `store` | `posts.store` |
+| `GET` | `/posts/:id` | `show` | `posts.show` |
+| `GET` | `/posts/:id/edit` | `edit` | `posts.edit` |
+| `PUT`, `PATCH` | `/posts/:id` | `update` | `posts.update` |
+| `DELETE` | `/posts/:id` | `destroy` | `posts.destroy` |
+
+The parameter is always `:id`. `kamo make:controller post --resource` generates a controller with these seven actions.
+
+### Partial resources
+
+Keep or drop actions with `only:` and `except:`. `apiOnly` drops `create` and `edit`, the two actions that only serve HTML forms:
+
+```objc
+[[router resource:@"tags" controller:@"TagsController"] only:@[@"index", @"show"]];
+[[router resource:@"comments" controller:@"CommentsController"] except:@[@"edit", @"update"]];
+[[router resource:@"photos" controller:@"PhotosController"] apiOnly];
+```
+
+### Resource middleware
+
+`middleware:` on a resource adds the middleware to each of its routes:
+
+```objc
+[[[router resource:@"posts" controller:@"PostsController"]
+    except:@[@"index", @"show"]]
+    middleware:@[@"auth"]];
+```
+
+The example blog does the same (with `only:` listing the five writing actions) so that anyone can read posts but only logged-in users can write them.
+
+### Nested and namespaced resources
+
+A resource name may contain slashes. Each slash becomes a dot in the route names:
+
+```objc
+[router resource:@"admin/users" controller:@"Admin_UsersController"];
+// GET /admin/users -> admin.users.index, GET /admin/users/:id -> admin.users.show, ...
+```
+
+For resources that belong to a parent, such as the comments of a post, put the resource in a group with a parameterised prefix. Do not write the parameter in the resource name itself, or it would end up in the route names:
+
+```objc
+[[[router group:^{
+    [router resource:@"comments" controller:@"CommentsController"];
+}] prefix:@"/posts/:post_id"] as:@"posts"];
+```
+
+This gives `GET /posts/:post_id/comments/:id` named `posts.comments.show`, and so on. Build its URL with both parameters:
+
+```objc
+[ctx urlFor:@"posts.comments.show" params:@{@"post_id": post.id, @"id": comment.id}];
+```
+
+## Listing your routes
+
+`kamo routes` builds the application and prints its route table, which is the quickest way to check what a group or a resource produced. Here is an excerpt from the example blog:
+
+```sh
+kamo routes
+```
+
+```text
+METHOD     PATTERN          NAME              HANDLER
+GET|HEAD   /                home              PostsController#index
+GET|HEAD   /about           about             closure
+GET|HEAD   /login           login             AuthController#loginForm
+POST       /login           login.store       AuthController#login
+POST       /logout          logout            AuthController#logout
+GET|HEAD   /posts/:id       posts.show        PostsController#show
+GET|HEAD   /posts/create    posts.create      PostsController#create
+POST       /posts           posts.store       PostsController#store
+GET|HEAD   /posts/:id/edit  posts.edit        PostsController#edit
+PUT|PATCH  /posts/:id       posts.update      PostsController#update
+DELETE     /posts/:id       posts.destroy     PostsController#destroy
+GET|HEAD   /api/posts       api.posts.index   ApiPostsController#index
+POST       /api/posts       api.posts.store   ApiPostsController#store
+```
+
+Routes are listed in registration order, with their full pattern (group prefixes included) and their final name. Block routes show `closure`. The compiled binary answers the same command directly: `./build/debug/blog routes`.
+
+## Inspecting the router in code
+
+A few read-only methods are useful in tests and tooling:
+
+```objc
+KamoRoute *route = [router routeNamed:@"posts.show"];
+route.pattern;      // "/posts/:id" (with group prefixes)
+route.methods;      // @[@"GET"]
+route.action;       // "PostsController#show", nil for block routes
+route.middleware;   // effective list: group middleware first, then the route's own
+
+NSArray<NSString *> *allowed = [router allowedMethodsForPath:@"/posts/7"];  // @[@"DELETE", @"GET", @"HEAD", ...]
+NSArray<KamoRoute *> *all = router.routes;                                  // registration order
+
+BOOL notAllowed = NO;
+KamoRouteMatch *match = [router match:@"GET" path:@"/posts/7" methodNotAllowed:&notAllowed];
+match.params;       // @{@"id": @"7"}
+```
+
+Inside a handler, `ctx.route` is the matched route. It is `nil` while global middleware runs before routing and on a 404.

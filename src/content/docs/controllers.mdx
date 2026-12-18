@@ -1,0 +1,328 @@
+---
+title: Controllers
+description: Group related request handling into classes whose methods are called from routes.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Route blocks are convenient for a few lines of code, but a real feature, such as everything to do with posts, quickly outgrows them. Controllers group that logic into a class: each public method is an *action* that a route points to with a `"Class#method"` string, like `PostsController#show`.
+
+Controllers live in `app/Controllers`. Every `.m` file under `app/` is compiled into your application, so a new controller only needs a route to be reachable.
+
+## Writing controllers
+
+### Generating a controller
+
+The CLI creates the header and the implementation for you:
+
+```sh
+kamo make:controller post
+```
+
+Names are pluralised and suffixed, so `post`, `Posts` and `posts_controller` all produce `app/Controllers/PostsController.h` and `PostsController.m`, with an `index:` action. The command prints the route line to add.
+
+```objc title="app/Controllers/PostsController.h"
+#import <Kamo/Kamo.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface PostsController : KamoController
+@end
+
+NS_ASSUME_NONNULL_END
+```
+
+### A basic controller
+
+An action takes the request context and returns the response value, exactly like a route block:
+
+```objc title="app/Controllers/PostsController.m"
+#import "PostsController.h"
+#import "app/Models/Post.h"
+
+@implementation PostsController
+
+- (id)index:(KamoContext *)ctx {
+    NSArray *posts = [[[Post query] orderByDesc:@"created_at"] all];
+    return [ctx view:@"posts/index" with:@{@"posts": posts}];
+}
+
+- (id)show:(KamoContext *)ctx {
+    Post *post = [Post findOrFail:[ctx param:@"id"]];
+    return [ctx view:@"posts/show" with:@{@"post": post}];
+}
+
+@end
+```
+
+Point routes at the actions in `start/routes.m`:
+
+```objc title="start/routes.m"
+[router get:@"/posts" action:@"PostsController#index"];
+[[router get:@"/posts/:id" action:@"PostsController#show"] as:@"posts.show"];
+```
+
+## Actions
+
+### Signature
+
+An action is an instance method that takes exactly one argument, the `KamoContext`, and returns either an object or nothing:
+
+```objc
+- (id)show:(KamoContext *)ctx;        // the return value becomes the response
+- (void)destroy:(KamoContext *)ctx;   // the response is whatever the action wrote
+```
+
+The part after `#` in the route is the method name without the colon: `PostsController#show` calls `show:`. Any other return type (a `BOOL`, an `NSInteger`) is rejected at request time with a 500 explaining that the action "must return an object (id) or void".
+
+### Return values
+
+What an action returns is sent the same way as a route block's return value:
+
+```objc
+return @"<h1>Hello</h1>";                          // text/html (starts with "<"), else text/plain
+return @{@"id": post.id, @"title": post.title};    // JSON, or a property list if the client asks
+return post;                                       // models are KamoJSONRepresentable: JSON
+return [ctx view:@"posts/show" with:@{@"post": post}];   // rendered template: text/html
+return nil;                                        // keep what the action wrote, or 204
+```
+
+An action can also write the response directly through `ctx.response`, then return `nil`. That is the usual way to redirect:
+
+```objc
+- (id)store:(KamoContext *)ctx {
+    NSDictionary *data = [ctx validate:[PostValidator schema]];
+    Post *post = [Post create:data error:NULL];
+    [ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];
+    return nil;
+}
+```
+
+If the response already has content, a non-`nil` return value is ignored. Setting only a status and returning a value works, which is handy for APIs:
+
+```objc
+[ctx.response status:201];
+return post;
+```
+
+The [responses](/docs/responses) page lists every conversion and helper.
+
+### Accessing the context
+
+The context is passed to every action, and `KamoController` subclasses also get it as `self.ctx`. That is convenient in private helper methods, which then don't need a parameter:
+
+```objc
+- (User *)currentUser {
+    return (User *)self.ctx.auth.user;
+}
+```
+
+## How controllers are resolved
+
+Controller routes are resolved lazily, at request time, not when the route is registered:
+
+1. The class is looked up with `NSClassFromString(@"PostsController")`.
+2. The selector `show:` is checked.
+3. A **new instance** is created with `alloc`/`init` for this request.
+4. For `KamoController` subclasses, `ctx` is set and `beforeAction:context:` is called.
+5. The action runs.
+
+Because the class is found by name, a typo in a route string only shows up when that route is hit. It fails with a 500 whose message, visible in debug mode and always in the log, says what is missing:
+
+```text
+Controller class PostController not found (route /posts -> PostController#index). Is it compiled and linked into the app?
+PostsController does not implement -shw: (route /posts/:id -> PostsController#shw)
+```
+
+Run `kamo routes` after adding routes to check the controller strings, and hit new routes once in development.
+
+### One instance per request
+
+Since every request gets its own controller object, instance variables and properties are safe for per-request state, such as a post loaded in `beforeAction:context:` and used by the action. Nothing is shared between requests unless you make it so (with a `static`, a singleton or an app service). You can override `init` to set things up.
+
+### Plain classes
+
+Inheriting from `KamoController` is optional. Any `NSObject` subclass with matching action methods works as a controller; it just does not get `self.ctx` or the `beforeAction:context:` hook.
+
+### Namespacing
+
+Objective-C has no namespaces, so use a prefix in the class name for controllers that belong to an area of the application. The convention is an underscore, which keeps the route string readable:
+
+```objc
+[[[router group:^{
+    [router resource:@"users" controller:@"Admin_UsersController"];
+}] prefix:@"/admin"] as:@"admin"];
+```
+
+## Before-action hook
+
+`KamoController` calls `beforeAction:context:` before every action, with the action name (`@"show"`, without the colon). Return `YES` to run the action, or `NO` to stop: the action is skipped and the response is sent as it stands.
+
+Use it for checks that apply to several actions of one controller, like loading a record and verifying ownership:
+
+```objc
+@implementation PostsController {
+    Post *_post;
+}
+
+- (BOOL)beforeAction:(NSString *)action context:(KamoContext *)ctx {
+    if ([@[@"edit", @"update", @"destroy"] containsObject:action]) {
+        _post = [Post findOrFail:[ctx param:@"id"]];
+        if (![_post isWrittenBy:(User *)ctx.auth.user]) {
+            KamoAbort(403, @"Only the author can change this post");
+        }
+    }
+    return YES;
+}
+
+- (id)edit:(KamoContext *)ctx {
+    return [ctx view:@"posts/edit" with:@{@"post": _post}];
+}
+
+@end
+```
+
+When you return `NO`, write a response first (a redirect, an error); otherwise the client gets an empty `204`. Raising with `KamoAbort` or `findOrFail` is often simpler, since the error response is rendered for you.
+
+<Callout type="tip">`beforeAction:context:` runs after all route and group middleware. For checks shared by several controllers, such as "must be logged in", prefer [middleware](/docs/middleware) on a group.</Callout>
+
+## Resource controllers
+
+A resource controller has the seven actions that `[router resource:controller:]` routes to. Generate one with `--resource`:
+
+```sh
+kamo make:controller post --resource
+```
+
+```objc title="start/routes.m"
+[router resource:@"posts" controller:@"PostsController"];
+```
+
+| Method | URI | Action | Typical work |
+|--------|-----|--------|--------------|
+| `GET` | `/posts` | `index:` | List posts |
+| `GET` | `/posts/create` | `create:` | Show the creation form |
+| `POST` | `/posts` | `store:` | Validate, create, redirect |
+| `GET` | `/posts/:id` | `show:` | Show one post |
+| `GET` | `/posts/:id/edit` | `edit:` | Show the edit form |
+| `PUT`, `PATCH` | `/posts/:id` | `update:` | Validate, update, redirect |
+| `DELETE` | `/posts/:id` | `destroy:` | Delete, redirect |
+
+You only need to implement the actions your routes use; restrict the routes with `only:` or `except:` (see [resource routes](/docs/routing#resource-routes)).
+
+Here is the write side of the example blog's `PostsController`, which shows the usual shape of these actions:
+
+```objc title="app/Controllers/PostsController.m"
+/// GET /posts/create
+- (id)create:(KamoContext *)ctx {
+    return [ctx view:@"posts/create"];
+}
+
+/// POST /posts
+- (id)store:(KamoContext *)ctx {
+    NSDictionary *data = [ctx validate:[PostValidator schema]];
+    Post *post = [[Post alloc] initWithAttributes:data];
+    post.userId = ((User *)ctx.auth.user).id;
+    [self save:post];
+
+    [ctx.session flash:@"notification" value:@"Post published."];
+    [ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];
+    return nil;
+}
+
+/// PUT /posts/:id (a form POST with _method=PUT)
+- (id)update:(KamoContext *)ctx {
+    Post *post = [self ownedPost:ctx];
+    [post fill:[ctx validate:[PostValidator schema]]];
+    [self save:post];
+
+    [ctx.session flash:@"notification" value:@"Post updated."];
+    [ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];
+    return nil;
+}
+
+/// DELETE /posts/:id
+- (id)destroy:(KamoContext *)ctx {
+    NSError *error = nil;
+    if (![[self ownedPost:ctx] delete:&error]) KamoAbort(500, error.localizedDescription);
+
+    [ctx.session flash:@"notification" value:@"Post deleted."];
+    [ctx redirectToRoute:@"home" params:nil];
+    return nil;
+}
+
+#pragma mark Helpers
+
+/// The post from the URL, or 404; 403 unless the current user wrote it.
+- (Post *)ownedPost:(KamoContext *)ctx {
+    Post *post = [Post findOrFail:[ctx param:@"id"]];
+    if (![post isWrittenBy:(User *)ctx.auth.user]) KamoAbort(403, @"Only the author can change this post");
+    return post;
+}
+
+- (void)save:(Post *)post {
+    NSError *error = nil;
+    if (![post save:&error]) KamoAbort(500, error.localizedDescription);
+}
+```
+
+`[ctx validate:]` comes from [validation](/docs/validation): on invalid input it redirects back to the form with the errors (or answers 422 to API clients), so the action only continues with clean data. `findOrFail:` answers 404 when the record does not exist.
+
+### API controllers
+
+For a JSON API, return models and collections directly. They are sent as JSON, or as a property list when the client sends `Accept: application/x-plist`:
+
+```objc title="app/Controllers/ApiPostsController.m"
+@implementation ApiPostsController
+
+/// GET /api/posts
+- (id)index:(KamoContext *)ctx {
+    return [[[[Post query] preload:@"author"] orderByDesc:@"created_at"] all];
+}
+
+/// GET /api/posts/:id
+- (id)show:(KamoContext *)ctx {
+    Post *post = [Post findOrFail:[ctx param:@"id"]];
+    [post load:@"author"];
+    return post;
+}
+
+@end
+```
+
+Use `[[router resource:@"posts" controller:@"ApiPostsController"] apiOnly]` to skip the `create` and `edit` form routes.
+
+## Sharing code between controllers
+
+Controllers are ordinary classes, so shared behaviour goes in a base class:
+
+```objc title="app/Controllers/AdminController.h"
+@interface AdminController : KamoController
+@end
+```
+
+```objc title="app/Controllers/AdminController.m"
+@implementation AdminController
+
+- (BOOL)beforeAction:(NSString *)action context:(KamoContext *)ctx {
+    ctx.locals[@"section"] = @"admin";   // visible in every view this controller renders
+    return YES;
+}
+
+@end
+```
+
+```objc
+@interface Admin_UsersController : AdminController
+@end
+```
+
+A subclass that overrides `beforeAction:context:` should call `super` and respect its answer:
+
+```objc
+- (BOOL)beforeAction:(NSString *)action context:(KamoContext *)ctx {
+    if (![super beforeAction:action context:ctx]) return NO;
+    // ...
+    return YES;
+}
+```
