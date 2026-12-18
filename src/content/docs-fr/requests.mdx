@@ -1,0 +1,334 @@
+---
+title: Requêtes
+description: Lire le chemin, la query string, les saisies de formulaire et JSON, les fichiers envoyés, les en-têtes et les cookies de la requête courante.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Chaque handler, action de contrôleur et middleware reçoit un `KamoContext`, et `ctx.request` est la requête HTTP entrante, sous la forme d’un `KamoRequest`. Il vous donne la méthode et le chemin, une vue fusionnée de la query string et du corps (formulaire, JSON ou property list), les fichiers envoyés, les en-têtes, les cookies, l’adresse IP du client et ce que le client accepte en retour.
+
+```objc
+[router post:@"/posts" handler:^id(KamoContext *ctx) {
+    KamoRequest *request = ctx.request;
+    NSString *title = [request input:@"title"];
+    return @{@"title": title ?: @""};
+}];
+```
+
+Une requête est analysée une seule fois et ne change plus ensuite, sauf sa `method`, qu’un middleware peut réécrire. Vous pouvez la lire sans risque depuis n’importe où pendant la requête.
+
+## Chemin et méthode
+
+```objc
+// GET /posts/caf%C3%A9?page=2 HTTP/1.1
+request.method;        // "GET" (toujours en majuscules)
+request.path;          // "/posts/café" (décodé, commence par "/", sans query string)
+request.target;        // "/posts/caf%C3%A9?page=2" (brut, tel qu’envoyé)
+request.queryString;   // "page=2" (brut, sans le "?", chaîne vide s’il n’y en a pas)
+request.httpVersion;   // "HTTP/1.1"
+request.host;          // valeur de l’en-tête Host, par ex. "blog.example.com"
+```
+
+`method` tient compte du [method spoofing](/fr/docs/middleware#method-spoofing) : un formulaire `POST` avec `_method=DELETE` apparaît comme `DELETE` une fois le middleware passé. Les paramètres de route ne sont pas sur la requête mais sur le contexte : `[ctx param:@"id"]` (voir [routage](/fr/docs/routing#route-parameters)).
+
+## Récupérer les saisies
+
+### Toutes les saisies
+
+`all` renvoie la query string fusionnée avec le corps de la requête quand ce corps est un dictionnaire (un formulaire, un objet JSON, un dictionnaire property list). Quand une clé figure dans les deux, c’est le corps qui l’emporte :
+
+```objc
+// POST /posts?draft=1 avec le corps de formulaire title=Hello&draft=0
+NSDictionary *input = [ctx.request all];   // @{@"title": @"Hello", @"draft": @"0"}
+```
+
+### Une seule valeur
+
+`input:` lit une clé de ce dictionnaire fusionné, et `input:default:` fournit une valeur quand la clé est absente :
+
+```objc
+NSString *title = [ctx.request input:@"title"];
+NSString *sort = [ctx.request input:@"sort" default:@"newest"];
+NSInteger page = [[ctx.request input:@"page" default:@"1"] integerValue];
+```
+
+La valeur par défaut ne sert que si la clé est absente, pas si elle est présente mais vide : `?sort=` donne une chaîne vide.
+
+### Saisies imbriquées et clés pointées
+
+Utilisez un chemin pointé pour descendre dans des dictionnaires et des tableaux imbriqués. Les éléments d’un tableau se désignent par leur indice :
+
+```objc
+// Corps JSON : {"user": {"email": "ana@example.com"}, "items": [{"name": "Mug"}, {"name": "Tee"}]}
+[ctx.request input:@"user.email"];     // "ana@example.com"
+[ctx.request input:@"items.1.name"];   // "Tee"
+[ctx.request input:@"items.9.name"];   // nil, ne lève jamais d’exception
+```
+
+Une clé qui contient littéralement un point est cherchée en premier : si les saisies ont une clé `"user.email"`, elle l’emporte sur le chemin.
+
+### Seulement certains champs
+
+`only:` et `except:` renvoient un sous-ensemble de `all`, ce qui est pratique pour passer des saisies à un modèle sans clés inattendues :
+
+```objc
+NSDictionary *data = [ctx.request only:@[@"title", @"body"]];
+NSDictionary *rest = [ctx.request except:@[@"_csrf", @"_method"]];
+```
+
+`only:` accepte des chemins pointés et les garde comme clés à plat dans le résultat : `[request only:@[@"user.name"]]` donne `@{@"user.name": @"Jo"}`. `except:` ne fonctionne que sur les clés de premier niveau. Les clés manquantes sont simplement omises.
+
+<Callout type="tip">Pour tout ce qu’un utilisateur envoie, préférez la [validation](/fr/docs/validation) : `[ctx validate:schema]` ne renvoie que les champs déclarés, nettoyés, convertis et vérifiés, et répond avec des erreurs s’ils sont invalides.</Callout>
+
+### La query string
+
+`query` ne contient que la query string, déjà décodée :
+
+```objc
+// GET /search?q=objective-c&tags[]=web&tags[]=orm
+ctx.request.query[@"q"];      // "objective-c"
+ctx.request.query[@"tags"];   // @[@"web", @"orm"]
+```
+
+### Analyse des formulaires et des query strings
+
+Les query strings et les corps de formulaire URL-encoded suivent les mêmes règles que `qs`, la bibliothèque qu’utilise Adonis : les noms imbriqués de vos formulaires HTML deviennent des dictionnaires imbriqués.
+
+| Saisie | Résultat |
+|-------|--------|
+| `a=1&a=2` | `a: ["1", "2"]` |
+| `tags[]=x&tags[]=y` | `tags: ["x", "y"]` |
+| `user[name]=Jo&user[address][city]=Paris` | `user: { name: "Jo", address: { city: "Paris" } }` |
+| `items[0][name]=a&items[1][name]=b` | `items: [{ name: "a" }, { name: "b" }]` |
+| `q=a+b%21` | `q: "a b!"` |
+
+```kamo
+<input name="address[city]" value="{{ old('address.city') }}">
+```
+
+```objc
+NSString *city = [ctx.request input:@"address.city"];
+```
+
+Les valeurs issues des query strings et des formulaires sont **toujours des chaînes** : une case à cocher envoie `@"on"` ou `@"1"`, un champ numérique envoie `@"42"`. L’imbrication s’arrête à une profondeur de 5, les indices de tableau vont jusqu’à 1000, et seules les 1000 premières paires sont lues.
+
+## Corps de requête
+
+Le corps est décodé à la demande, la première fois que vous lisez une saisie, selon l’en-tête `Content-Type` :
+
+| Content-Type | Décodé avec |
+|--------------|------------|
+| `application/json`, `text/json`, tout `*+json` | `NSJSONSerialization`, scalaires de premier niveau acceptés |
+| `application/x-plist`, `application/plist`, `text/x-plist` | `NSPropertyListSerialization`, XML ou binaire |
+| `application/x-www-form-urlencoded` | dictionnaire, selon les règles ci-dessus |
+| `multipart/form-data` | dictionnaire des champs texte ; les fichiers vont dans `files` |
+| tout autre type, ou un corps vide | non décodé (`parsedBody` vaut `nil`) |
+
+### JSON
+
+Le JSON garde ses types : les nombres arrivent en `NSNumber`, les booléens en `NSNumber` booléens, `null` en `NSNull` :
+
+```objc
+// POST /api/posts avec {"title": "Hello", "draft": true, "tags": ["kamo"]}
+NSString *title = [ctx.request input:@"title"];
+BOOL draft = [[ctx.request input:@"draft"] boolValue];
+NSArray *tags = [ctx.request input:@"tags"];
+```
+
+Quand le corps est un tableau JSON ou un scalaire plutôt qu’un objet, `all` et `input:` l’ignorent ; lisez-le dans `parsedBody` :
+
+```objc
+NSArray *batch = ctx.request.parsedBody;   // [ {...}, {...} ]
+```
+
+### Property lists
+
+Un client peut envoyer une property list, XML ou binaire, avec `Content-Type: application/x-plist`. Elle est décodée comme le JSON, avec des types plus riches : les dates arrivent en `NSDate` et les données en `NSData`. C’est pratique pour les clients Apple qui utilisent déjà `NSPropertyListSerialization`.
+
+### Le corps brut et les erreurs d’analyse
+
+```objc
+ctx.request.body;             // NSData, les octets bruts (vide, jamais nil)
+ctx.request.parsedBody;       // le corps décodé, ou nil
+ctx.request.bodyParseError;   // NSError quand le corps n’a pas pu être décodé
+ctx.request.contentType;      // "application/json" : en minuscules, sans paramètres
+```
+
+Le décodage ne lève jamais d’exception. Un JSON mal formé donne simplement des saisies vides et renseigne `bodyParseError` ; si vous devez le rejeter, vérifiez l’erreur vous-même :
+
+```objc
+if (ctx.request.bodyParseError) {
+    KamoAbort(400, @"The request body is not valid JSON");
+}
+```
+
+Pour les autres types de contenu (XML, CSV, vérification de signature d’un webhook), lisez `body` et décodez-le vous-même.
+
+### Limites de taille
+
+Le serveur rejette les corps de plus de 10 Mio avec `413 Payload Too Large`, et les en-têtes de requête de plus de 64 Kio avec `431`, avant même que votre code s’exécute. Une requête doit arriver entièrement en moins de 30 secondes, sinon elle reçoit `408`. Les envois en chunked et `Expect: 100-continue` sont pris en charge. Le corps entier est gardé en mémoire, fichiers envoyés compris.
+
+## Fichiers envoyés
+
+Les fichiers envoyés dans un formulaire `multipart/form-data` sont disponibles sous forme d’objets `KamoUploadedFile` :
+
+```kamo
+<form method="POST" action="/profile/avatar" enctype="multipart/form-data">
+  {{ csrfField }}
+  <input type="file" name="avatar">
+  <button>Upload</button>
+</form>
+```
+
+```objc
+- (id)updateAvatar:(KamoContext *)ctx {
+    KamoUploadedFile *avatar = [ctx.request file:@"avatar"];
+    if (!avatar) KamoAbort(422, @"Choose a file to upload");
+
+    if (![@[@"png", @"jpg", @"jpeg", @"webp"] containsObject:avatar.extensionName]) {
+        KamoAbort(422, @"Avatars must be PNG, JPEG or WebP images");
+    }
+
+    NSString *name = [NSString stringWithFormat:@"%@.%@", NSUUID.UUID.UUIDString, avatar.extensionName];
+    NSString *path = [ctx.app.rootPath stringByAppendingPathComponent:[@"public/uploads/avatars" stringByAppendingPathComponent:name]];
+    NSError *error = nil;
+    if (![avatar moveToPath:path error:&error]) KamoAbort(500, error.localizedDescription);
+
+    [ctx.response back:@"/profile"];
+    return nil;
+}
+```
+
+| Propriété | Contenu |
+|----------|---------|
+| `fieldName` | Le nom du champ de formulaire (`avatar`, `photos[]`). |
+| `filename` | Le nom de fichier du client, réduit à son dernier composant de chemin : `C:\pics\me.PNG` devient `me.PNG`. Peut valoir `nil`. |
+| `extensionName` | L’extension de `filename` en minuscules, sans le point (`png`) ; chaîne vide s’il n’y en a pas. |
+| `contentType` | Le type déclaré par le client (`image/png`). |
+| `data` | Le contenu du fichier, en `NSData`. |
+| `size` | `data.length`, en octets. |
+
+`moveToPath:error:` écrit le fichier de façon atomique et crée les répertoires manquants. Un chemin relatif est résolu par rapport au répertoire de travail courant : construisez donc des chemins absolus à partir de `ctx.app.rootPath`.
+
+<Callout type="warning">`filename`, `extensionName` et `contentType` viennent du client et peuvent contenir n’importe quoi. N’utilisez jamais le nom d’origine comme chemin de stockage : générez votre propre nom, vérifiez l’extension par rapport à une liste autorisée, et gardez les fichiers envoyés hors des répertoires qui pourraient les exécuter ou les servir de façon inattendue.</Callout>
+
+### Plusieurs fichiers
+
+Un champ fichier avec `multiple` envoie plusieurs fichiers sous un même nom. `file:` ne renvoie que le dernier ; utilisez `filesForField:` pour les obtenir tous :
+
+```kamo
+<input type="file" name="photos[]" multiple>
+```
+
+```objc
+for (KamoUploadedFile *photo in [ctx.request filesForField:@"photos[]"]) {
+    KamoLogInfo(@"%@ (%lu bytes)", photo.filename, (unsigned long)photo.size);
+}
+```
+
+`files` est un dictionnaire qui associe un nom de champ à un fichier (le dernier pour les noms répétés), et `allFiles` liste tous les fichiers dans leur ordre d’envoi. Un champ fichier laissé vide (aucun fichier choisi) est ignoré : `[ctx.request file:@"avatar"]` vaut alors `nil` plutôt qu’un fichier vide.
+
+## En-têtes
+
+Les noms d’en-têtes ne tiennent pas compte de la casse :
+
+```objc
+NSString *agent = [ctx.request header:@"User-Agent"];
+NSString *token = [ctx.request header:@"x-api-key"];
+NSDictionary *all = ctx.request.headers;   // noms en minuscules ; en-têtes répétés joints par ", "
+```
+
+`contentType` donne le type de média seul (`multipart/form-data`, sans le boundary), et `keepAlive` indique si la connexion restera ouverte.
+
+## Cookies
+
+```objc
+NSString *theme = [ctx.request cookie:@"theme"];
+NSDictionary *cookies = ctx.request.cookies;
+```
+
+Les valeurs sont décodées (percent-decoding). Quand un même nom apparaît deux fois dans l’en-tête `Cookie`, c’est le premier qui l’emporte. Les cookies de la requête sont du texte en clair contrôlé par le client ; pour stocker quelque chose que le client ne doit ni lire ni modifier, utilisez la [session](/fr/docs/sessions), qui chiffre son cookie. L’écriture de cookies est traitée dans [réponses](/fr/docs/responses#cookies).
+
+## IP du client
+
+```objc
+NSString *ip = ctx.request.ip;
+```
+
+`remoteAddress` est l’adresse de l’autre extrémité du socket. Quand Kamo tourne derrière Caddy ou nginx, cette extrémité est le proxy, et l’adresse réelle du client se trouve dans l’en-tête `X-Forwarded-For` qu’ajoute le proxy. `ip` s’en charge sans laisser les clients mentir sur leur adresse :
+
+- Quand la requête vient d’un **proxy de confiance**, `ip` lit `X-Forwarded-For` de droite à gauche, saute les adresses des proxys de confiance et renvoie la première autre adresse.
+- Sinon, `X-Forwarded-For` est ignoré et `ip` vaut `remoteAddress` : un client qui se connecte directement ne peut pas usurper son adresse en envoyant lui-même l’en-tête.
+
+Les adresses IPv4 mappées en IPv6 (`::ffff:203.0.113.9`) sont rendues en IPv4 simple (`203.0.113.9`).
+
+### Proxys de confiance
+
+Par défaut, les adresses de boucle locale `127.0.0.1` et `::1` sont de confiance, ce qui convient à un reverse proxy sur la même machine : derrière Caddy sur le même hôte, `ip` fonctionne sans configuration.
+
+Quand le proxy a une autre adresse, indiquez-la dans la variable d’environnement `TRUSTED_PROXIES` (plusieurs adresses se séparent par des virgules). C’est le cas habituel avec Docker, où le proxy atteint votre conteneur depuis le réseau Docker et non depuis la boucle locale :
+
+```dotenv title=".env"
+TRUSTED_PROXIES=172.18.0.2
+```
+
+Les entrées sont des adresses exactes ; les plages et les blocs CIDR comme `172.18.0.0/16` ne sont pas pris en charge. `*` fait confiance à toutes les connexions, ce qui n’est correct que si l’application n’est joignable qu’à travers le proxy. Une valeur vide ne fait confiance à personne, et `ip` vaut alors toujours `remoteAddress`.
+
+L’application lit `TRUSTED_PROXIES` au démarrage du serveur (`serve`). Dans le code, la liste est la propriété de classe `KamoRequest.trustedProxies`, que vous pouvez aussi définir vous-même, par exemple dans des tests qui appellent `[app handleRequest:]` sans démarrer le serveur :
+
+```objc
+KamoRequest.trustedProxies = @[@"10.0.0.5", @"10.0.0.6"];
+```
+
+## Négociation de contenu
+
+### Ce que le client a envoyé
+
+```objc
+ctx.request.isJSON;    // Content-Type vaut application/json, text/json ou *+json
+ctx.request.isPlist;   // Content-Type est un type property list
+ctx.request.isForm;    // formulaire URL-encoded ou multipart
+```
+
+### Ce que le client veut
+
+Kamo se sert de l’en-tête `Accept` pour choisir entre HTML, JSON et property list, pour vos valeurs de retour comme pour les pages d’erreur. Les mêmes vérifications sont à votre disposition :
+
+```objc
+if (ctx.request.wantsJSON) {
+    return @{@"post": post};
+}
+return [ctx view:@"posts/show" with:@{@"post": post}];
+```
+
+- `wantsJSON` vaut `YES` quand `Accept` préfère `application/json` à `text/html` (selon la q-value, puis la spécificité, puis l’ordre), ou quand la requête porte `X-Requested-With: XMLHttpRequest`.
+- `wantsPlist` vaut `YES` quand `Accept` cite explicitement un type property list (`application/x-plist`, `application/plist` ou `text/x-plist`) et le préfère à la fois au JSON et au HTML.
+- `accepts:` indique si un type est acceptable tout court. Il respecte les jokers et `q=0`, et accepte les raccourcis `json`, `html`, `text`, `plist` et `xml`. Sans en-tête `Accept`, tout est acceptable.
+
+| Accept | `wantsJSON` | `wantsPlist` |
+|--------|-------------|--------------|
+| (aucun) | NO | NO |
+| `*/*` | NO | NO |
+| `text/html,application/xhtml+xml,*/*;q=0.8` (un navigateur) | NO | NO |
+| `application/json` | YES | NO |
+| `application/json, text/plain, */*` (axios) | YES | NO |
+| `application/x-plist` | NO | YES |
+
+<Callout type="note">Un simple `curl` envoie `Accept: */*` et reçoit donc des pages d’erreur HTML. Ajoutez `-H 'Accept: application/json'` pour voir les erreurs en JSON.</Callout>
+
+## Construire des requêtes dans les tests
+
+On peut créer un `KamoRequest` directement, et `[app handleRequest:]` exécute tout le pipeline sans socket :
+
+```objc
+NSData *body = [@"{\"title\":\"Hello\"}" dataUsingEncoding:NSUTF8StringEncoding];
+KamoRequest *request = [[KamoRequest alloc] initWithMethod:@"POST"
+                                                    target:@"/api/posts?draft=1"
+                                                   headers:@{@"Content-Type": @"application/json",
+                                                             @"Accept": @"application/json"}
+                                                      body:body];
+KamoResponse *response = [app handleRequest:request];
+response.statusCode;   // 201
+
+KamoResponse *home = [app handleRequest:[KamoRequest requestWithMethod:@"GET" target:@"/"]];
+```

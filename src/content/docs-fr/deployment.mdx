@@ -1,0 +1,353 @@
+---
+title: Déploiement
+description: Compiler une application Kamo pour la production et la faire tourner sur un serveur Linux avec systemd et Caddy, ou dans Docker.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Une application Kamo se compile en un seul exécutable natif qui sert lui-même le HTTP. La déployer, c’est installer ce binaire sur un serveur avec les quelques fichiers qu’il lit à l’exécution, lui donner une configuration de production, le maintenir en marche et placer devant lui un reverse proxy pour le HTTPS.
+
+Ce guide présente deux façons de le faire sur un serveur Linux : compiler l’application et la lancer directement sous systemd, derrière Caddy, ou utiliser le `Dockerfile` généré par `kamo new`. Les deux aboutissent au même résultat : choisissez celle qui correspond à votre façon de gérer vos serveurs.
+
+## Ce dont l’application a besoin à l’exécution
+
+Le binaire contient tout votre code Objective-C : contrôleurs, modèles, migrations, seeders et vues KamoHTML. À côté, l’application lit quelques éléments dans son **répertoire de travail**. Elle doit donc être lancée depuis la racine du projet (ou d’une copie de celui-ci) :
+
+| Chemin | Pourquoi |
+|---|---|
+| `resources/views/` | Les templates sont lus à l’exécution, pas compilés dans le binaire. |
+| `public/` | Les fichiers statiques, y compris votre CSS compilé. |
+| `.env` | Facultatif : la configuration, si vous ne la passez pas par de vraies variables d’environnement. |
+| `database/` | La base SQLite, sauf si `DB_PATH` pointe ailleurs. Doit être accessible en écriture. |
+| `tmp/sessions/` | Uniquement avec `SESSION_DRIVER=file`, sauf si `SESSION_FILE_PATH` pointe ailleurs. Doit être accessible en écriture. |
+
+Sous Linux, le binaire est lié aux bibliothèques partagées de la toolchain dans `/usr/local/lib` (libobjc2, libdispatch et GNUstep Base), ainsi qu’à OpenSSL et SQLite fournis par le système. Le plus simple pour les avoir est de compiler sur le serveur lui-même, après avoir installé la toolchain avec `scripts/install-toolchain-debian.sh` (voir [Toolchain Linux](/fr/docs/linux)). L’image Docker s’en occupe pour vous.
+
+## Checklist de déploiement
+
+Avant la mise en ligne, vérifiez que :
+
+- `KAMO_ENV=production` est défini ;
+- `APP_KEY` contient une clé générée avec `kamo key:generate --show`, et reste la même d’un déploiement à l’autre ;
+- `APP_DEBUG` n’est pas défini ou vaut `false` ;
+- l’application écoute sur `127.0.0.1` et seul le reverse proxy est joignable de l’extérieur ;
+- le site est servi en HTTPS (les cookies de session sont `Secure` en production) ;
+- la feuille de style de production est compilée, si vous utilisez Tailwind ;
+- les migrations ont été exécutées avec `migration:run` ;
+- la base de données est sauvegardée.
+
+## Compiler pour la production
+
+Compilez un binaire optimisé avec :
+
+```sh title="Terminal"
+kamo build --release
+```
+
+Cette commande configure `build/release` avec `CMAKE_BUILD_TYPE=Release` et y compile l’application, dans `build/release/blog`. Le serveur n’a pas besoin de la CLI `kamo` : l’équivalent avec CMake est
+
+```sh title="Terminal"
+cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/release
+```
+
+Pour rappel, le `CMakeLists.txt` de l’application cherche Kamo dans un checkout local (`KAMO_PATH`), puis dans une copie installée, puis sur GitHub. Sur un serveur, installez Kamo avec `sudo cmake --install build` depuis un checkout, ou laissez le build le télécharger à la `KAMO_GIT_REF` choisie. Fixer un tag plutôt que `main` rend vos builds reproductibles :
+
+```sh title="Terminal"
+cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release -DKAMO_GIT_REF=v0.1.0
+```
+
+Si vous avez créé l’application avec `--kamo-path`, ajoutez `-DKAMO_PATH=` (vide) pour que le serveur ne cherche pas votre checkout local.
+
+### Fichiers statiques et Tailwind
+
+Tout le contenu de `public/` est servi par le middleware de fichiers statiques, avec les en-têtes `ETag` et `Last-Modified` et des réponses `304 Not Modified`, ce qui suffit à la plupart des sites.
+
+Si vos pages utilisent des classes Tailwind, compilez la feuille de style avant de déployer. Le script CDN de Tailwind qu’utilisent les pages KamoHTML en développement compile les classes dans le navigateur et n’est pas fait pour la production. La page générée par `kamo new` passe à `/css/tailwind.css` quand `KAMO_ENV=production` : compilez donc ce fichier avec la [CLI autonome de Tailwind](https://tailwindcss.com/docs/installation/tailwind-cli) :
+
+```sh title="Terminal"
+tailwindcss -i resources/css/app.css -o public/css/tailwind.css --minify
+```
+
+Tailwind trouve les classes en parcourant vos sources (`app/` par défaut, voir `resources/css/app.css`) : lancez-le sur une machine qui les possède, dans le cadre de votre build. Le `.gitignore` généré n’exclut pas `public/css/tailwind.css` : vous pouvez le commiter ou le compiler en CI. Voir [Tailwind CSS](/fr/docs/tailwind) pour plus de détails.
+
+## Configurer la production
+
+Comme `.env` est lu dans le répertoire de travail et que les vraies variables d’environnement ont la priorité sur lui, la configuration de production la plus simple est un fichier `.env` dans le répertoire déployé, lisible uniquement par l’utilisateur qui lance l’application. Le service et les commandes que vous lancez à la main utilisent alors la même configuration.
+
+```dotenv title="/srv/blog/.env"
+KAMO_ENV=production
+HOST=127.0.0.1
+PORT=3333
+# collez ici la sortie de `kamo key:generate --show`
+APP_KEY=base64:...
+LOG_LEVEL=info
+DB_PATH=database/app.sqlite3
+SESSION_DRIVER=cookie
+```
+
+Quelques choix à faire :
+
+- **`HOST=127.0.0.1`.** L’application ne doit être joignable qu’à travers le reverse proxy. `request.ip` ne lit `X-Forwarded-For` que si la connexion vient d’un proxy de confiance, par défaut la boucle locale (`TRUSTED_PROXIES=127.0.0.1,::1`), ce qui correspond exactement à un Caddy installé sur la même machine.
+- **`SESSION_DRIVER`.** `cookie`, la valeur par défaut, stocke la session chiffrée dans le cookie du navigateur et survit aux redémarrages. `memory` perd toutes les sessions quand le processus redémarre. `file` stocke les sessions dans `SESSION_FILE_PATH`, qui doit être accessible en écriture. Voir [sessions](/fr/docs/sessions).
+- **`APP_KEY`.** Générez-la une fois et gardez-la. La changer déconnecte tout le monde.
+
+La liste complète des variables se trouve sur la page [configuration](/fr/docs/configuration).
+
+## Lancer avec systemd
+
+Sur un serveur Linux, systemd lance l’application au démarrage, la relance si elle plante et collecte ses logs. Les étapes ci-dessous supposent que l’application se trouve dans `/srv/blog`, appartient à un utilisateur dédié `blog`, et que la toolchain est installée.
+
+Créez l’utilisateur et récupérez votre code :
+
+```sh title="Terminal"
+sudo useradd --system --create-home --home-dir /srv/blog --shell /usr/sbin/nologin blog
+sudo -u blog git clone https://github.com/you/blog.git /srv/blog/app
+```
+
+Compilez-le ensuite, écrivez le `.env` de production (voir plus haut) dans `/srv/blog/app/.env` avec `chmod 600`, puis exécutez les migrations :
+
+```sh title="Terminal"
+cd /srv/blog/app
+sudo -u blog cmake -S . -B build/release -G Ninja -DCMAKE_BUILD_TYPE=Release
+sudo -u blog cmake --build build/release
+sudo -u blog ./build/release/blog migration:run
+```
+
+Décrivez maintenant le service :
+
+```text title="/etc/systemd/system/blog.service"
+[Unit]
+Description=Blog (Kamo application)
+After=network.target
+
+[Service]
+Type=simple
+User=blog
+Group=blog
+WorkingDirectory=/srv/blog/app
+ExecStart=/srv/blog/app/build/release/blog serve
+Restart=on-failure
+RestartSec=2
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/srv/blog/app/database -/srv/blog/app/tmp
+
+[Install]
+WantedBy=multi-user.target
+```
+
+C’est `WorkingDirectory` qui permet de résoudre `.env`, `resources/` et `public/`. Les options de durcissement à la fin rendent le système de fichiers accessible en lecture seule pour l’application, sauf le répertoire de la base de données (SQLite y écrit aussi ses fichiers `-wal` et `-shm`) et `tmp/` pour les sessions en fichiers. Le `-` devant le chemin de `tmp/` indique à systemd de l’ignorer s’il n’existe pas ; sans lui, un chemin manquant empêche le service de démarrer. Si vous utilisez les sessions en fichiers, créez d’abord le répertoire (`sudo -u blog mkdir -p tmp/sessions`).
+
+Activez-le et démarrez-le :
+
+```sh title="Terminal"
+sudo systemctl daemon-reload
+sudo systemctl enable --now blog
+systemctl status blog
+```
+
+Kamo écrit une ligne par message sur stderr, que systemd conserve dans le journal. Suivez-le avec :
+
+```sh title="Terminal"
+journalctl -u blog -f
+```
+
+```text
+2026-12-18T20:30:00Z INFO  GET /posts 200 1.2ms
+```
+
+Sur `systemctl stop` ou `restart`, systemd envoie SIGTERM. L’application le gère : elle cesse d’accepter des connexions, écrit `Shutting down` dans le log et se termine.
+
+### Déployer une mise à jour
+
+Une mise à jour se résume à : récupérer le code, compiler, migrer, redémarrer.
+
+```sh title="Terminal"
+cd /srv/blog/app
+sudo -u blog git pull
+sudo -u blog cmake --build build/release
+sudo -u blog ./build/release/blog migration:run
+sudo systemctl restart blog
+```
+
+Les requêtes qui arrivent pendant le redémarrage (en général bien moins d’une seconde) reçoivent une erreur du proxy. Si cela compte pour vous, écrivez des migrations compatibles avec la version précédente du code et redémarrez à un moment calme.
+
+## Caddy comme reverse proxy
+
+[Caddy](https://caddyserver.com) obtient et renouvelle lui-même les certificats TLS, ce qui en fait un bon choix devant Kamo. Chaque nouvelle application contient un `Caddyfile` de départ :
+
+```text title="Caddyfile"
+# Caddy in front of blog: automatic HTTPS, compression, then the app.
+# Replace example.com with your domain and point its DNS at the server.
+#   caddy run --config Caddyfile
+example.com {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:3333 {
+		header_up X-Forwarded-Proto {scheme}
+	}
+
+	log {
+		output file /var/log/caddy/blog.log
+	}
+}
+```
+
+Remplacez `example.com` par votre domaine, faites pointer le DNS du domaine vers le serveur et vérifiez que les ports 80 et 443 sont ouverts. Si Caddy tourne comme service système (les paquets Debian et Ubuntu en installent un), placez ce bloc dans `/etc/caddy/Caddyfile` et rechargez-le avec `sudo systemctl reload caddy`.
+
+Caddy renseigne `X-Forwarded-For` avec l’adresse réelle du client, à la place de ce que le client a envoyé. Comme Caddy se connecte depuis `127.0.0.1`, un proxy de confiance par défaut, `request.ip` vaut l’adresse du visiteur dans votre application.
+
+### En-têtes HTTPS
+
+Une fois le HTTPS en place, vous pouvez demander aux navigateurs de toujours l’utiliser grâce à HSTS. Le middleware d’en-têtes de sécurité le désactive par défaut, car l’activer avant que le HTTPS fonctionne bloque les visiteurs. Activez-le en production dans `start/kernel.m` :
+
+```objc title="start/kernel.m"
+void KamoRegisterMiddleware(KamoApplication *app) {
+    [app use:[KamoRequestLoggerMiddleware new]];
+    [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
+    [app use:[KamoMethodSpoofingMiddleware new]];
+
+    KamoShieldMiddleware *shield = [KamoShieldMiddleware middleware];
+    if (app.env.production) {
+        shield.hstsMaxAge = 31536000;   // un an ; seulement une fois le HTTPS en place
+    }
+    [app use:shield];
+
+    [app use:[KamoSessionMiddleware middleware]];
+    // ...
+}
+```
+
+## Docker
+
+Chaque nouvelle application contient un `Dockerfile` multi-stage qui produit une petite image de production. Il ne demande rien d’autre que Docker sur la machine hôte.
+
+### Construire l’image
+
+```sh title="Terminal"
+docker build -t blog .
+```
+
+Le `Dockerfile` comporte trois étapes :
+
+1. **toolchain** installe clang sur `debian:trixie` et compile libobjc2, libdispatch, GNUstep Make et GNUstep Base depuis les sources. C’est la même recette que le `docker/toolchain.Dockerfile` de Kamo, et c’est la partie lente (plusieurs minutes), mais Docker la met en cache.
+2. **build** copie votre projet, le configure en mode Release et compile le binaire. Kamo lui-même est téléchargé depuis GitHub à la `KAMO_GIT_REF` de votre `CMakeLists.txt`, car le checkout local utilisé en développement n’existe pas dans l’image.
+3. L’étape **runtime** part de `debian:trixie-slim`, n’installe que les bibliothèques partagées dont le binaire a besoin, et copie les bibliothèques de la toolchain, le binaire (sous `/app/blog`), `resources/` et `public/`.
+
+Deux arguments de build modifient ce comportement :
+
+| Argument | Effet |
+|---|---|
+| `KAMO_TOOLCHAIN` | Une image à utiliser à la place de l’étape toolchain, par exemple `kamo-toolchain`. |
+| `KAMO_PATH` | Un checkout de Kamo dans le contexte de build, à utiliser au lieu de le télécharger, par exemple `/src/vendor/Kamo`. |
+
+Si vous compilez plusieurs applications, ou recompilez souvent, construisez une fois l’image de la toolchain depuis le dépôt Kamo et réutilisez-la :
+
+```sh title="Terminal"
+# dans le dépôt Kamo
+docker build -f docker/toolchain.Dockerfile -t kamo-toolchain docker
+
+# dans votre application
+docker build --build-arg KAMO_TOOLCHAIN=kamo-toolchain -t blog .
+```
+
+Pour figer exactement les sources de Kamo, copiez-les dans votre projet (par exemple sous `vendor/Kamo`) et passez `--build-arg KAMO_PATH=/src/vendor/Kamo`. Le projet est copié dans `/src` pendant l’étape de build.
+
+Compilez la feuille de style Tailwind avant `docker build` : l’image copie `public/` tel quel et ne lance pas Tailwind.
+
+### Lancer le conteneur
+
+L’image définit elle-même les valeurs de production par défaut :
+
+| Variable | Valeur dans l’image |
+|---|---|
+| `KAMO_ENV` | `production` |
+| `APP_DEBUG` | `false` |
+| `HOST` / `PORT` | `0.0.0.0` / `3333` |
+| `DB_PATH` | `/data/app.sqlite3` |
+| `SESSION_FILE_PATH` | `/data/sessions` |
+
+Dans un conteneur, le reverse proxy n’est pas sur la boucle locale : définissez `TRUSTED_PROXIES` avec son adresse (par exemple la passerelle du bridge Docker, `172.17.0.1`) pour que `request.ip` indique l’adresse des visiteurs et non celle du proxy.
+
+`.env` est exclu par `.dockerignore` : les secrets ne se retrouvent jamais dans l’image. Passez-les plutôt au lancement, depuis un fichier ignoré à la fois par git et par Docker :
+
+```sh title="Terminal"
+echo "APP_KEY=$(kamo key:generate --show)" > .env.production
+```
+
+La base de données se trouve dans le volume `/data`, qui survit aux nouvelles versions de l’image. Exécutez les migrations avec la même image, puis démarrez le serveur :
+
+```sh title="Terminal"
+docker run --rm --env-file .env.production -v blog-data:/data blog /app/blog migration:run
+docker run -d --name blog --restart unless-stopped \
+  --env-file .env.production -p 127.0.0.1:3333:3333 -v blog-data:/data blog
+```
+
+L’application tourne sous un utilisateur non privilégié `kamo`. Publier le port uniquement sur `127.0.0.1`, comme ci-dessus, le laisse joignable par un Caddy installé sur l’hôte mais pas depuis l’extérieur. Les logs partent sur stderr : `docker logs -f blog` les affiche.
+
+Pour déployer une nouvelle version, reconstruisez l’image, lancez `migration:run` avec elle, puis remplacez le conteneur.
+
+## Migrations en production
+
+Exécutez les migrations en attente avec le binaire de release, depuis la racine du projet, avant de démarrer la nouvelle version :
+
+```sh title="Terminal"
+./build/release/blog migration:run
+```
+
+Si la CLI `kamo` est installée sur le serveur, `kamo migration:run` fonctionne aussi, mais elle compile et lance par défaut un binaire de **debug** dans `build/debug`, ce que vous ne voulez pas sur un serveur. Définissez `KAMO_BUILD=release` pour qu’elle utilise `build/release` :
+
+```sh title="Terminal"
+KAMO_BUILD=release kamo migration:run
+```
+
+Avec `KAMO_ENV=production`, les commandes qui détruisent des données refusent de s’exécuter sans `--force` :
+
+| Commande | En production |
+|---|---|
+| `migration:run` | S’exécute normalement. |
+| `migration:status` | S’exécute normalement. |
+| `db:seed` | S’exécute normalement. Vérifiez que vos seeders peuvent y tourner sans risque. |
+| `migration:rollback` | Exige `--force`. |
+| `migration:reset` | Exige `--force`. |
+| `migration:fresh` | Exige `--force`. |
+
+```text
+  ERROR  migration:rollback is destructive; pass --force to run it in production.
+```
+
+Chaque migration s’exécute dans sa propre transaction : une migration qui échoue laisse la base dans l’état où elle était avant cette migration. Sauvegardez tout de même la base avant de migrer. La commande `.backup` de SQLite copie un instantané cohérent, même pendant que l’application tourne :
+
+```sh title="Terminal"
+sqlite3 database/app.sqlite3 ".backup '/var/backups/blog-$(date +%F).sqlite3'"
+```
+
+## Health checks
+
+Une nouvelle application possède une route `/health` qui répond `{"status": "ok"}` sans toucher à la base de données ni à la session. Branchez-y votre monitoring.
+
+Caddy peut s’en servir pour surveiller activement l’application :
+
+```text title="Caddyfile"
+example.com {
+	reverse_proxy 127.0.0.1:3333 {
+		health_uri /health
+		health_interval 10s
+	}
+}
+```
+
+L’image Docker d’exécution ne contient pas de client HTTP. Pour doter le conteneur d’un health check Docker, ajoutez `curl` à la ligne `apt-get install` de la dernière étape, ainsi qu’une instruction `HEALTHCHECK` :
+
+```dockerfile title="Dockerfile"
+HEALTHCHECK --interval=30s --timeout=3s \
+  CMD curl -fsS http://127.0.0.1:3333/health || exit 1
+```
+
+Si vous voulez que le health check prouve aussi que la base de données répond, faites exécuter à la route une requête peu coûteuse, comme `[[User query] exists]`, et laissez une éventuelle exception se transformer en 500.
+
+<Callout type="note">Kamo utilise une seule connexion SQLite par processus, et les sessions du driver `memory` vivent dans le processus. Lancez une seule instance de l’application par base de données : un petit serveur absorbe ainsi beaucoup de trafic, car les requêtes sont traitées en parallèle sur des queues GCD.</Callout>

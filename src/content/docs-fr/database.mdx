@@ -1,0 +1,382 @@
+---
+title: Base de données
+description: Connectez-vous à SQLite, exécutez du SQL brut, liez les valeurs en toute sécurité et regroupez vos opérations dans des transactions.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Presque toutes les applications web stockent des données quelque part. Kamo les stocke dans [SQLite](https://sqlite.org) : un fichier à côté de votre application, aucun serveur de base de données à installer, configurer ou maintenir en marche. SQLite encaisse bien plus de trafic que la plupart des applications n’en verront jamais, et une sauvegarde se résume à copier un fichier.
+
+KamoORM vous offre trois façons de parler à la base de données, du plus bas niveau au plus haut :
+
+- Le **SQL brut** via `KamoDatabase`, présenté sur cette page.
+- Le **[query builder](/fr/docs/query-builder)**, qui écrit les requêtes `SELECT`, `UPDATE` et `DELETE` pour vous.
+- Les **[modèles](/fr/docs/models)**, des classes Active Record dont les propriétés sont des colonnes.
+
+Les trois partagent la même connexion : vous pouvez les mélanger librement, même dans une seule transaction.
+
+<Callout type="note">Kamo ne prend en charge que SQLite. Il n’y a pas de couche de drivers pour PostgreSQL ou MySQL, et le SQL que vous écrivez dans les requêtes brutes est le dialecte de SQLite.</Callout>
+
+## Configuration
+
+Une nouvelle application est déjà configurée. Le `main.m` généré appelle `registerCommandsWithApplication:`, qui enregistre les commandes `migration:*` et `db:seed` et indique à KamoORM où se trouve la base de données par défaut :
+
+```objc title="main.m"
+#import <Kamo/Kamo.h>
+
+void KamoRegisterMiddleware(KamoApplication *app);
+void KamoRegisterRoutes(KamoRouter *router);
+
+int main(int argc, const char *argv[]) {
+    return KamoApplicationMain(argc, argv, ^(KamoApplication *app) {
+        // migration:*, db:seed et la base de données par défaut (DB_PATH).
+        [KamoORM registerCommandsWithApplication:app];
+
+        KamoRegisterMiddleware(app);
+        KamoRegisterRoutes(app.router);
+    });
+}
+```
+
+L’emplacement du fichier de base de données vient de la variable d’environnement `DB_PATH`, généralement définie dans `.env` :
+
+```dotenv title=".env"
+DB_PATH=database/app.sqlite3
+```
+
+- Un chemin relatif est résolu par rapport à la racine de l’application (`app.rootPath`), et non par rapport au répertoire courant : les commandes et le serveur trouvent ainsi le même fichier, d’où que vous les lanciez.
+- Un chemin absolu est utilisé tel quel. Le `Dockerfile` généré définit `DB_PATH=/data/app.sqlite3` et monte `/data` comme volume.
+- `:memory:` ouvre une base de données privée en mémoire, pratique pour les tests. Elle disparaît à la fin du processus.
+- Si `DB_PATH` n’est pas défini, la valeur par défaut est `database/app.sqlite3`.
+
+Le répertoire parent est créé s’il n’existe pas. Le fichier lui-même est créé par SQLite à la première ouverture de la base, qui se fait à la demande : la première requête, la première recherche de modèle ou la première commande de migration l’ouvre. S’il ne peut pas être ouvert, ce premier appel lève une `KamoDatabaseException`.
+
+### Réglages de connexion
+
+Chaque connexion est ouverte avec des réglages adaptés à un serveur web :
+
+| Réglage | Pourquoi |
+|---|---|
+| `PRAGMA journal_mode = WAL` | Les lecteurs ne bloquent pas l’écrivain, et l’écrivain ne bloque pas les lecteurs. Vous verrez des fichiers `app.sqlite3-wal` et `app.sqlite3-shm` à côté de la base : ils en font partie. |
+| `PRAGMA synchronous = NORMAL` | Le réglage recommandé avec WAL : sûr en cas de plantage de l’application, et bien plus rapide que `FULL`. |
+| `PRAGMA foreign_keys = ON` | SQLite ignore les clés étrangères si on ne le lui demande pas. Kamo les fait toujours respecter : un `onDelete:@"cascade"` dans une [migration](/fr/docs/migrations#foreign-keys) déclenche donc vraiment la cascade. |
+| Délai d’attente (busy timeout) de 5 secondes | Quand un autre processus (par exemple `kamo migration:run` pendant que le serveur tourne) détient le verrou d’écriture, les requêtes attendent au lieu d’échouer immédiatement. |
+
+Les bases en mémoire ignorent les réglages WAL, qui ne s’appliquent pas à elles.
+
+<Callout type="tip">Pour sauvegarder une base en service, copiez le fichier `-wal` avec le fichier principal, ou utilisez `sqlite3 database/app.sqlite3 ".backup backup.sqlite3"`, qui produit un seul fichier cohérent.</Callout>
+
+### La base de données par défaut
+
+Les modèles et `[KamoQuery table:]` utilisent la base de données par défaut. Vous aurez rarement à y toucher, mais vous pouvez la lire ou la remplacer :
+
+```objc
+KamoDatabase *db = [KamoDatabase defaultDatabase];   // ouvre DB_PATH à la première utilisation
+NSString *path = [KamoDatabase defaultDatabasePath]; // le chemin absolu qu’elle ouvre
+```
+
+Pour utiliser la base de votre choix, ouvrez-la et définissez-la comme base par défaut avant toute requête. Les tests le font généralement avec une base en mémoire :
+
+```objc
+NSError *error = nil;
+KamoDatabase *db = [KamoDatabase databaseWithPath:@":memory:" error:&error];
+if (!db) {
+    NSLog(@"cannot open the database: %@", error.localizedDescription);
+}
+[KamoDatabase setDefaultDatabase:db];
+```
+
+`+setDefaultRootPath:` change le répertoire par rapport auquel un `DB_PATH` relatif est résolu. `registerCommandsWithApplication:` le fait déjà pointer vers la racine de l’application : vous n’en avez besoin que dans les programmes qui ne créent pas de `KamoApplication`.
+
+### Utiliser plusieurs bases de données
+
+Vous pouvez ouvrir autant d’objets `KamoDatabase` que vous le souhaitez. Un modèle utilise une autre base quand il redéfinit `+database`, et le query builder en accepte une explicitement :
+
+```objc title="app/Models/Visit.m"
+@interface Visit : KamoModel
+@property (nonatomic, strong, nullable) NSNumber *id;
+@property (nonatomic, copy, nullable) NSString *path;
+@end
+
+@implementation Visit
+
++ (KamoDatabase *)database {
+    static KamoDatabase *analytics;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        analytics = [KamoDatabase databaseWithPath:@"/var/lib/blog/analytics.sqlite3" error:NULL];
+    });
+    return analytics;
+}
+
+@end
+```
+
+```objc
+KamoDatabase *analytics = [Visit database];
+NSArray *rows = [[KamoQuery table:@"visits" database:analytics] all];
+```
+
+Gardez un seul `KamoDatabase` par fichier pendant toute la durée de vie du processus : chaque objet est une connexion distincte, avec son propre verrou et son propre cache de requêtes préparées. Les commandes de migration et de seeding ne travaillent jamais que sur la base par défaut.
+
+Une connexion est fermée quand l’objet est désalloué, ou explicitement avec `-close`. Les appels faits après `-close` échouent avec `KamoDatabaseErrorClosed`.
+
+## Exécuter du SQL brut
+
+`KamoDatabase` exécute du SQL avec des marqueurs `?` et un tableau de paramètres. Les valeurs sont toujours liées, jamais collées dans la chaîne SQL : une saisie utilisateur ne peut donc pas changer le sens d’une requête.
+
+<Callout type="warning">Le nombre de valeurs doit correspondre exactement au nombre de marqueurs `?` ; sinon, l’appel échoue avant toute exécution. Ne construisez jamais de SQL avec `stringWithFormat:` à partir de saisies utilisateur : passez-les plutôt en paramètre.</Callout>
+
+### Lire des lignes
+
+`-query:params:error:` renvoie toutes les lignes sous forme de dictionnaires dont les clés sont les noms de colonnes, ou `nil` avec une erreur :
+
+```objc
+NSError *error = nil;
+NSArray<NSDictionary *> *rows = [db query:@"SELECT id, title FROM posts WHERE user_id = ? ORDER BY id DESC"
+                                    params:@[@1]
+                                     error:&error];
+if (!rows) {
+    NSLog(@"query failed: %@", error.localizedDescription);
+}
+for (NSDictionary *row in rows) {
+    NSLog(@"#%@ %@", row[@"id"], row[@"title"]);
+}
+```
+
+Servez-vous-en pour tout ce que le query builder ne couvre pas, comme `GROUP BY`, `HAVING`, les sous-requêtes ou les CTE (common table expressions) :
+
+```objc
+NSArray *rows = [db query:@"SELECT user_id, COUNT(*) AS posts_count FROM posts "
+                           "GROUP BY user_id HAVING COUNT(*) >= ?"
+                   params:@[@3]
+                    error:&error];
+```
+
+### Insérer des lignes
+
+`-insert:params:error:` exécute un `INSERT` et renvoie l’id de la nouvelle ligne (`rowid`) sous forme de `NSNumber`, ou `nil` en cas d’échec :
+
+```objc
+NSNumber *tagId = [db insert:@"INSERT INTO tags (name) VALUES (?)" params:@[@"objc"] error:&error];
+```
+
+L’id est lu pendant que la connexion est encore verrouillée : c’est donc bien l’id de votre insertion, même si d’autres threads insèrent en même temps.
+
+### Modifier et supprimer des lignes
+
+`-update:params:error:` exécute un `UPDATE` ou un `DELETE` et renvoie le nombre de lignes modifiées, ou `-1` en cas d’échec :
+
+```objc
+NSInteger changed = [db update:@"UPDATE posts SET views = views + 1 WHERE id = ?" params:@[@42] error:&error];
+if (changed < 0) {
+    NSLog(@"update failed: %@", error.localizedDescription);
+} else if (changed == 0) {
+    NSLog(@"no post #42");
+}
+```
+
+### Autres requêtes
+
+`-execute:params:error:` exécute n’importe quelle requête unique et renvoie `YES` ou `NO`. `-executeScript:error:` exécute plusieurs requêtes séparées par `;`, sans paramètres, ce qui convient aux modifications de schéma et aux pragmas :
+
+```objc
+[db execute:@"DELETE FROM sessions WHERE expires_at < ?" params:@[[NSDate date]] error:&error];
+
+[db executeScript:@"CREATE TABLE IF NOT EXISTS visits (id INTEGER PRIMARY KEY, path TEXT);"
+                   "CREATE INDEX IF NOT EXISTS visits_path_index ON visits (path);"
+            error:&error];
+```
+
+Passez `nil` (ou un tableau vide) comme `params` quand la requête n’a pas de marqueurs. Les requêtes préparées sont mises en cache par connexion : exécuter plusieurs fois la même chaîne SQL ne l’analyse qu’une fois.
+
+## Lier des valeurs
+
+Les paramètres peuvent appartenir à l’une de ces classes. Ils sont convertis ainsi :
+
+| Valeur Objective-C | Stockée dans SQLite comme |
+|---|---|
+| `NSString` | `TEXT` |
+| `NSNumber` contenant un entier ou un `BOOL` | `INTEGER` (`@YES` devient `1`) |
+| `NSNumber` contenant un `float` ou un `double` | `REAL` |
+| `NSData` | `BLOB` (un `NSData` vide reste un blob vide, pas `NULL`) |
+| `NSNull` | `NULL` |
+| `NSDate` | `TEXT`, ISO-8601 en UTC avec millisecondes : `2026-12-18T12:00:00.000Z` |
+| `NSDictionary`, `NSArray` | `TEXT` contenant du JSON |
+
+Tout le reste (un `NSURL`, un `NSSet`, un dictionnaire qui n’est pas du JSON valide) échoue avec `KamoDatabaseErrorUnsupportedParameter`.
+
+Les lignes reviennent avec les types propres à SQLite : `INTEGER` et `REAL` en `NSNumber`, `TEXT` en `NSString`, `BLOB` en `NSData` et `NULL` en `NSNull`. Dans les requêtes brutes, rien n’est reconverti pour vous : une colonne booléenne se lit `@1` ou `@0`, une date comme sa chaîne ISO-8601 et une colonne JSON comme une chaîne. Les [modèles](/fr/docs/models#supported-property-types) font ces conversions d’après le type de chaque propriété.
+
+### Travailler avec les dates
+
+Les dates sont stockées en texte ISO-8601, qui se trie correctement en tant que chaîne et reste lisible dans n’importe quel outil SQLite. Deux fonctions convertissent dans les deux sens :
+
+```objc
+NSString *text = KamoDateToString([NSDate date]);           // "2026-12-18T12:00:00.000Z"
+NSDate *date = KamoDateFromString(@"2026-12-18T14:00:00+02:00");
+```
+
+`KamoDateFromString` accepte `2026-12-18T12:00:00Z`, les fractions de seconde (`...00.123Z`), les décalages horaires (`+02:00`), le format `CURRENT_TIMESTAMP` de SQLite (`2026-12-18 12:00:00`, interprété en UTC) et les dates seules (`2026-12-18`). Elle renvoie `nil` pour tout le reste.
+
+Comme le format est fixe et en UTC, comparer des dates en SQL fonctionne tant que les deux côtés l’utilisent. Lier un `NSDate` s’en charge pour vous :
+
+```objc
+NSDate *weekAgo = [NSDate dateWithTimeIntervalSinceNow:-7 * 24 * 3600];
+NSArray *recent = [db query:@"SELECT * FROM posts WHERE created_at >= ?" params:@[weekAgo] error:&error];
+```
+
+## Gérer les erreurs
+
+Chaque méthode de `KamoDatabase` qui prend un `NSError **` renvoie `NO`, `nil` ou `-1` en cas d’échec et remplit l’erreur :
+
+- `error.domain` vaut `KamoDatabaseErrorDomain`.
+- `error.code` est le code de résultat étendu de SQLite, ou l’une des valeurs `KamoDatabaseError` ci-dessous.
+- `error.localizedDescription` est le message de SQLite, par exemple `UNIQUE constraint failed: users.email`.
+- `error.userInfo[KamoDatabaseSQLKey]` contient le SQL qui a échoué.
+
+Les codes de résultat étendus portent le code principal dans leur octet de poids faible. Pour détecter une violation de contrainte (une valeur unique en double, une ligne de clé étrangère manquante, un `NULL` dans une colonne `NOT NULL`), comparez `error.code & 0xff` à `SQLITE_CONSTRAINT`, qui vaut 19 :
+
+```objc
+NSNumber *userId = [db insert:@"INSERT INTO users (name, email, password) VALUES (?, ?, ?)"
+                       params:@[@"Ada", @"ada@example.com", @"..."]
+                        error:&error];
+if (!userId && (error.code & 0xff) == 19) {
+    NSLog(@"this email is already taken");
+}
+```
+
+Les codes propres à Kamo :
+
+| Code | Signification |
+|---|---|
+| `KamoDatabaseErrorUnsupportedParameter` | Un paramètre d’une classe qui ne peut pas être liée. |
+| `KamoDatabaseErrorClosed` | La connexion a été fermée avec `-close`. |
+| `KamoDatabaseErrorRolledBack` | Un block de transaction a renvoyé `NO`. |
+| `KamoDatabaseErrorNotFound` | La ligne d’un modèle n’existe plus (à l’enregistrement, au rafraîchissement ou à la suppression), ou une migration marquée comme exécutée n’a pas de classe. |
+| `KamoDatabaseErrorException` | Une migration ou un seeder a levé une exception ; sa raison figure dans le message. |
+
+### Exceptions du query builder et des modèles
+
+Le query builder et les méthodes de recherche des modèles ne prennent pas de pointeur d’erreur. Quand leur requête échoue, ils lèvent une exception nommée `KamoDatabaseExceptionName` (`KamoDatabaseException`), dont le `userInfo[NSUnderlyingErrorKey]` est le `NSError` décrit ci-dessus. Dans un handler de requête, vous pouvez généralement la laisser remonter : l’application la transforme en réponse 500, avec les détails quand `APP_DEBUG` est activé.
+
+Quand vous vous attendez à un échec et voulez le gérer, interceptez l’exception :
+
+```objc
+@try {
+    [[KamoQuery table:@"tags"] insert:@{@"name": @"objc"}];
+} @catch (NSException *exception) {
+    if (![exception.name isEqualToString:KamoDatabaseExceptionName]) @throw;
+    NSError *cause = exception.userInfo[NSUnderlyingErrorKey];
+    NSLog(@"insert failed (%ld): %@", (long)cause.code, cause.localizedDescription);
+}
+```
+
+Les méthodes de modèle qui écrivent (`save:`, `delete:`, `refresh:`, `create:error:`) signalent plutôt leurs échecs via leur `NSError **` ; voir [Modèles](/fr/docs/models).
+
+Si vous écrivez vos propres helpers, `KamoRaiseDatabaseError(error)` lève le même type d’exception à partir d’un `NSError`.
+
+## Transactions
+
+Une transaction fait réussir ou échouer plusieurs requêtes ensemble. `-transaction:error:` exécute un block à l’intérieur d’une transaction :
+
+- Renvoyez `YES` depuis le block pour valider (commit).
+- Renvoyez `NO` pour annuler (rollback). La méthode renvoie alors `NO` avec une erreur `KamoDatabaseErrorRolledBack`, sauf si la requête qui a échoué en a déjà défini une.
+- Si le block lève une exception, la transaction est annulée et l’exception est relancée.
+
+```objc
+NSError *error = nil;
+BOOL ok = [db transaction:^BOOL(KamoDatabase *tx) {
+    NSError *stepError = nil;
+    if ([tx update:@"UPDATE accounts SET balance = balance - ? WHERE id = ?" params:@[@50, @1] error:&stepError] != 1) {
+        return NO;
+    }
+    if ([tx update:@"UPDATE accounts SET balance = balance + ? WHERE id = ?" params:@[@50, @2] error:&stepError] != 1) {
+        return NO;
+    }
+    return YES;
+} error:&error];
+```
+
+Les transactions commencent par `BEGIN IMMEDIATE`, qui prend d’emblée le verrou d’écriture de SQLite. Cela évite les échecs « database is locked » qu’une transaction différée peut rencontrer quand elle tente de passer de la lecture à l’écriture en cours de route.
+
+### Modèles et requêtes dans une transaction
+
+Les modèles et le query builder utilisent la base de données par défaut. Quand `db` est la base par défaut, tout ce qu’ils font dans le block fait partie de la transaction, puisque tout passe par la même connexion :
+
+```objc
+KamoDatabase *db = [KamoDatabase defaultDatabase];
+[db transaction:^BOOL(KamoDatabase *tx) {
+    NSError *saveError = nil;
+    User *ada = [User create:@{@"name": @"Ada", @"email": @"ada@example.com", @"password": @"secret123"}
+                       error:&saveError];
+    if (!ada) return NO;
+
+    Post *post = [[Post alloc] initWithAttributes:@{@"title": @"Hello", @"body": @"First post"}];
+    post.userId = ada.id;
+    return [post save:&saveError];
+} error:&error];
+```
+
+Comme un appel au query builder qui échoue lève une exception, il annule lui aussi la transaction, puis l’exception remonte jusqu’à votre code.
+
+### Transactions imbriquées
+
+Appeler `-transaction:error:` à l’intérieur d’une transaction crée un savepoint. Annuler le block interne n’annule que le travail interne ; la transaction externe peut continuer et être validée :
+
+```objc
+[db transaction:^BOOL(KamoDatabase *tx) {
+    [tx execute:@"INSERT INTO tags (name) VALUES (?)" params:@[@"kept"] error:NULL];
+
+    [tx transaction:^BOOL(KamoDatabase *inner) {
+        [inner execute:@"INSERT INTO tags (name) VALUES (?)" params:@[@"discarded"] error:NULL];
+        return NO;   // revient au savepoint
+    } error:NULL];
+
+    return YES;      // valide "kept"
+} error:&error];
+```
+
+`db.inTransaction` indique si une transaction est ouverte sur la connexion.
+
+## Concurrence et thread safety
+
+Kamo traite les requêtes sur plusieurs threads, et tous partagent une seule connexion par base de données. Un `KamoDatabase` peut être utilisé sans risque depuis n’importe quel thread :
+
+- Chaque appel prend un verrou récursif : les requêtes ne s’entrelacent jamais.
+- Une transaction garde le verrou jusqu’au retour de son block. Les autres threads attendent qu’elle se termine, si bien qu’ils ne voient jamais une transaction à moitié faite, et les appels faits depuis le block sur le même thread reprennent simplement le verrou.
+- Le mode WAL de SQLite permet à d’autres processus, comme une commande de migration, de lire pendant que le serveur écrit. Le délai d’attente de 5 secondes couvre les conflits d’écriture brefs entre processus.
+
+Deux conséquences sont à connaître :
+
+<Callout type="warning">Gardez les transactions courtes. Pendant qu’un block s’exécute, toutes les autres requêtes qui touchent à la base attendent. N’attendez jamais, dans une transaction, un travail qui utilise lui-même la base sur un autre thread (un `dispatch_sync` vers une queue qui exécute une requête, par exemple) : ce thread se bloque sur le verrou que vous détenez, et les deux s’attendent indéfiniment.</Callout>
+
+`lastInsertRowId` et `changes` portent sur la dernière requête de la connexion, qui peut appartenir à un autre thread au moment où vous les lisez. Préférez les valeurs renvoyées par `-insert:` et `-update:`, ou lisez-les dans `-withLock:`, qui exécute un block en détenant le verrou :
+
+```objc
+[db withLock:^(KamoDatabase *locked) {
+    [locked execute:@"DELETE FROM sessions WHERE expires_at < ?" params:@[[NSDate date]] error:NULL];
+    NSLog(@"removed %ld expired sessions", (long)locked.changes);
+}];
+```
+
+Les instances de modèles et les objets requête ne sont pas thread-safe. Partagez la base de données, et créez les modèles et les requêtes sur le thread qui les utilise, ce qui se fait naturellement dans un handler de requête.
+
+## Inspecter la base de données
+
+`KamoDatabase` peut vous décrire le schéma, ce qui est utile dans les scripts, les tests et les commandes personnalisées :
+
+```objc
+BOOL hasPosts = [db tableExists:@"posts"];
+NSArray<NSString *> *columns = [db columnsOfTable:@"posts"];   // @[@"id", @"user_id", @"title", ...], dans l’ordre
+NSArray<NSString *> *tables = [db tableNames];                 // tables utilisateur, triées, sans sqlite_*
+```
+
+`columnsOfTable:` renvoie un tableau vide pour une table qui n’existe pas. Les migrations disposent des mêmes vérifications avec `hasTable:` et `hasColumn:inTable:` sur le [schema builder](/fr/docs/migrations#tables).
+
+Pour un usage interactif, le shell `sqlite3` fonctionne sur le même fichier, même pendant que le serveur tourne :
+
+```sh
+sqlite3 database/app.sqlite3 ".tables"
+sqlite3 database/app.sqlite3 "SELECT id, email FROM users"
+```

@@ -1,4 +1,7 @@
 ---
+import { langFromUrl, useTranslations } from '../i18n';
+const t = useTranslations(langFromUrl(Astro.url));
+const messages = { hint: t('search.hint'), none: t('search.none'), unavailable: t('search.unavailable') };
 ---
 <dialog
   id="search-dialog"
@@ -9,14 +12,14 @@
     <input
       id="search-input"
       type="search"
-      placeholder="Search the documentation"
+      placeholder={t('search.placeholder')}
       autocomplete="off"
       class="h-14 flex-1 bg-transparent text-base outline-none placeholder:text-faint focus-visible:outline-none"
     />
     <kbd class="text-xs text-faint">esc</kbd>
   </div>
   <ul id="search-results" class="max-h-[60vh] overflow-y-auto"></ul>
-  <p id="search-status" class="px-4 py-6 text-sm text-faint">Type to search the docs.</p>
+  <p id="search-status" class="px-4 py-6 text-sm text-faint" data-messages={JSON.stringify(messages)}>{messages.hint}</p>
 </dialog>
 
 <script>
@@ -27,6 +30,7 @@
   const input = document.getElementById('search-input') as HTMLInputElement;
   const list = document.getElementById('search-results') as HTMLUListElement;
   const status = document.getElementById('search-status') as HTMLParagraphElement;
+  const messages = JSON.parse(status.dataset.messages ?? '{}') as { hint: string; none: string; unavailable: string };
   let pagefind: Pagefind | null = null;
   let token = 0;
 
@@ -36,7 +40,7 @@
       const url = '/pagefind/pagefind.js';
       pagefind = (await import(/* @vite-ignore */ url)) as Pagefind;
     } catch {
-      status.textContent = 'Search is available in the built site (npm run build && npm run preview).';
+      status.textContent = messages.unavailable;
     }
     return pagefind;
   }
@@ -63,7 +67,7 @@
     const current = ++token;
     if (!query) {
       list.innerHTML = '';
-      status.textContent = 'Type to search the docs.';
+      status.textContent = messages.hint;
       status.hidden = false;
       return;
     }
@@ -74,7 +78,8 @@
     if (current !== token) return;
     list.innerHTML = '';
     status.hidden = items.length > 0;
-    status.textContent = items.length ? '' : `No results for “${query}”.`;
+    const quoted = document.documentElement.lang === 'fr' ? `« ${query} »` : `“${query}”`;
+    status.textContent = items.length ? '' : `${messages.none} ${quoted}.`;
     for (const item of items) {
       const li = document.createElement('li');
       const a = document.createElement('a');

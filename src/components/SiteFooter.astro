@@ -1,35 +1,40 @@
 ---
 import Logo from './Logo.astro';
+import { langFromUrl, localePath, useTranslations } from '../i18n';
 
+const lang = langFromUrl(Astro.url);
+const t = useTranslations(lang);
+const fr = lang === 'fr';
+const doc = (slug: string) => localePath(lang, `/docs/${slug}`);
 const columns = [
   {
-    title: 'Docs',
+    title: t('footer.docs'),
     links: [
-      ['Installation', '/docs/installation'],
-      ['Routing', '/docs/routing'],
-      ['Views', '/docs/views'],
-      ['KamoHTML', '/docs/kamo-html'],
-      ['Models', '/docs/models'],
+      ['Installation', doc('installation')],
+      [fr ? 'Routage' : 'Routing', doc('routing')],
+      [fr ? 'Vues' : 'Views', doc('views')],
+      ['KamoHTML', doc('kamo-html')],
+      [fr ? 'Modèles' : 'Models', doc('models')],
     ],
   },
   {
-    title: 'Guides',
+    title: t('footer.guides'),
     links: [
-      ['Authentication', '/docs/authentication'],
-      ['Validation', '/docs/validation'],
-      ['Migrations', '/docs/migrations'],
-      ['Deployment', '/docs/deployment'],
-      ['Linux toolchain', '/docs/linux'],
+      [fr ? 'Authentification' : 'Authentication', doc('authentication')],
+      ['Validation', doc('validation')],
+      ['Migrations', doc('migrations')],
+      [fr ? 'Déploiement' : 'Deployment', doc('deployment')],
+      [fr ? 'Toolchain Linux' : 'Linux toolchain', doc('linux')],
     ],
   },
   {
-    title: 'Project',
+    title: t('footer.project'),
     links: [
       ['GitHub', 'https://github.com/korastrip/Kamo'],
-      ['Example blog', 'https://github.com/korastrip/Kamo/tree/main/Examples/blog'],
+      [fr ? 'Blog d’exemple' : 'Example blog', 'https://github.com/korastrip/Kamo/tree/main/Examples/blog'],
       ['Issues', 'https://github.com/korastrip/Kamo/issues'],
-      ['Contributing', '/docs/contributing'],
-      ['Docs source', 'https://github.com/korastrip/kamo-docs'],
+      [fr ? 'Contribuer' : 'Contributing', doc('contributing')],
+      [fr ? 'Source de la doc' : 'Docs source', 'https://github.com/korastrip/kamo-docs'],
     ],
   },
 ];
@@ -39,7 +44,7 @@ const columns = [
     <div>
       <Logo />
       <p class="mt-4 max-w-xs text-sm leading-relaxed text-muted">
-        A web framework for Objective-C. Built on Foundation, runs on macOS and Linux.
+        {t('footer.tagline')}
       </p>
     </div>
     {columns.map((column) => (
@@ -54,6 +59,6 @@ const columns = [
     ))}
   </div>
   <div class="rule-container border-t border-line px-6 py-6 text-xs text-faint sm:px-8">
-    MIT License · Kamo is an independent open source project.
+    {t('footer.license')}
   </div>
 </footer>

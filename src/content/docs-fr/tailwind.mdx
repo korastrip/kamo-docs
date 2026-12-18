@@ -1,0 +1,277 @@
+---
+title: Tailwind CSS
+description: Combiner, fusionner et décliner des classes Tailwind en Objective-C, puis livrer une feuille de style compilée avec la CLI autonome.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Kamo est pensé autour de Tailwind CSS. [KamoHTML](/fr/docs/kamo-html) prend les classes en premier argument de chaque balise, et le module `KamoHTML` fournit la petite boîte à outils que vous connaissez dans le monde JavaScript, réécrite en Objective-C :
+
+| JavaScript | Kamo | Rôle |
+| --- | --- | --- |
+| `clsx` | `Tw(...)` | Joindre des listes de classes, avec des conditions |
+| `tailwind-merge` | `TwMerge(...)`, `+[KamoTailwind mergeClasses:]` | Résoudre les classes en conflit, la dernière l’emporte |
+| `cva` | `KamoVariants` | Décrire les variantes d’un composant |
+
+Aucun de ces outils n’a besoin de Node.js. En développement, `TailwindCDN()` compile les classes dans le navigateur ; en production, la CLI autonome de Tailwind v4 (un seul binaire) lit vos fichiers `.m` et `.kamo` et écrit une feuille de style classique.
+
+Tout cela est disponible via `#import <Kamo/Kamo.h>`, ou via `#import <KamoHTML/KamoHTML.h>` seul.
+
+## Combiner des classes
+
+`Tw()` joint des listes de classes, comme `clsx`. Elle accepte un nombre quelconque d’arguments, sans terminateur :
+
+```objc
+Button(Tw(@"rounded px-4 py-2",
+          primary ? @"bg-blue-600 text-white" : @"bg-gray-100 text-gray-900",
+          @{@"opacity-50 cursor-not-allowed": @(disabled)}), @"Save");
+// primary = NO, disabled = YES :
+// "rounded px-4 py-2 bg-gray-100 text-gray-900 opacity-50 cursor-not-allowed"
+```
+
+Chaque argument peut être :
+
+| Argument | Comportement |
+| --- | --- |
+| `NSString` | Ajouté, avec ses espaces normalisés. |
+| `nil` ou `NSNull` | Ignoré : `active ? @"ring-2" : nil` fonctionne donc partout. |
+| `NSDictionary` | Chaîne de classes associée à une condition. Les conditions `NSNumber` utilisent `boolValue`, `NSNull` vaut faux, tout autre objet vaut vrai. |
+| `NSArray` | Aplati récursivement, avec les mêmes règles. |
+
+Les classes en double sont supprimées, en gardant la première occurrence. Si vous avez déjà les arguments dans un tableau, `KamoClassNamesFromArray(items)` fait la même chose.
+
+<Callout type="note">
+`Tw` ne résout pas les conflits : `Tw(@"p-2", @"p-4")` garde les deux classes, et celle qui s’applique dépend de l’ordre des règles dans le CSS généré, pas de l’ordre dans l’attribut `class`. Utilisez `TwMerge` quand des classes risquent d’entrer en conflit.
+</Callout>
+
+## Fusionner des classes en conflit
+
+`TwMerge()`, c’est `Tw()` suivi d’une résolution des conflits : quand deux classes règlent la même chose, la dernière l’emporte. C’est ce qui rend les composants personnalisables, puisque les classes de l’appelant viennent après celles par défaut :
+
+```objc
+TwMerge(@"px-4 py-2 bg-blue-600 hover:bg-blue-700", @"px-6 bg-red-600")
+// "py-2 hover:bg-blue-700 px-6 bg-red-600"
+```
+
+La même logique existe sous forme de méthode de classe, sur une seule chaîne ou sur une base et une surcharge :
+
+```objc
+[KamoTailwind mergeClasses:@"p-4 px-2"];                      // "p-4 px-2"  (px affine p)
+[KamoTailwind mergeClasses:@"px-2 p-4"];                      // "p-4"
+[KamoTailwind mergeClasses:@"rounded-md bg-blue-600" with:@"bg-red-600"];   // "rounded-md bg-red-600"
+```
+
+Les utilitaires propres à un côté affinent les utilitaires plus généraux au lieu de les remplacer : `p-4 px-2` garde les deux, car `px-2` ne change que le padding horizontal, alors que `px-2 p-4` ne garde que `p-4`. Les classes que la fusion ne reconnaît pas sont toujours conservées, à leur place.
+
+### Ce que comprend la fusion
+
+- **Variantes** : `hover:bg-red-500` n’entre en conflit qu’avec d’autres couleurs de fond `hover:`. L’ordre des variantes n’a pas d’importance : `md:hover:p-2` et `hover:md:p-4` sont donc en conflit. Les variantes arbitraires comme `[&>*]:` fonctionnent aussi.
+- **Important** : `!p-4` et `p-4!`. Les classes important n’entrent en conflit qu’avec d’autres classes important.
+- **Valeurs négatives** : `-mt-2` est en conflit avec `mt-4`.
+- **Valeurs arbitraires** : `p-[3px]`, avec détection du type là où c’est nécessaire : `text-[14px]` est une taille de police, `text-[#333]` une couleur.
+- **Raccourci de variable CSS** : `bg-(--brand)`.
+- **Propriétés arbitraires** : `[mask-type:alpha]`.
+- **Modificateurs** : opacité (`bg-black/50`) et hauteur de ligne (`text-lg/7`).
+
+### Groupes couverts
+
+Display, position, visibility, isolation, box sizing, float, clear, overflow (et x/y), z-index, inset et top/right/bottom/left/start/end, padding et margin (chaque côté et chaque axe), space-x/y, width, height, size, min/max width et height, direction et wrap de flex, flex, grow, shrink, basis, order, colonnes et lignes de grille, spans et start/end de colonnes et de lignes, grid flow, auto columns/rows, gap (et x/y), justify content/items/self, align items/content/self, place content/items/self.
+
+Taille, graisse et famille de police, style de police, espacement des lettres, hauteur de ligne, alignement du texte, couleur du texte, ligne/style/couleur/épaisseur de la décoration du texte, text transform, text overflow et wrap, whitespace, word break, alignement vertical, style de liste.
+
+Couleur/image/taille/position/répétition/attachment/clip/origin du fond, largeur et couleur de bordure (chaque côté), style de bordure, arrondi de bordure (chaque côté et chaque coin), largeur/style/couleur/décalage de l’outline, largeur/couleur/décalage du ring, taille et couleur d’ombre, drop shadow et inset shadow, opacité, modes de fusion.
+
+Cursor, pointer events, user select, resize, propriété de transition, durée, easing, délai, animation, scale, rotate, translate, skew, object fit et position, ratio d’aspect, columns, line clamp, fill, stroke, blur, accent color et caret color.
+
+### Ce qui n’est pas couvert
+
+Dans ces cas, les deux classes sont conservées : évitez donc de passer des valeurs en conflit des deux côtés.
+
+- les utilitaires divide (`divide-x`, `divide-gray-200`)
+- les arrêts de dégradé (`from-*`, `via-*`, `to-*`)
+- les filtres autres que blur (`brightness-*`, `grayscale`…)
+- scroll margin et padding, touch action, scroll snap
+- l’espacement des bordures de tableau
+- `truncate` face à `text-ellipsis` / `text-clip`
+- vos propres utilitaires personnalisés
+
+`text-lg` ne retire pas une classe `leading-*`, même si une taille de police définit aussi une hauteur de ligne. Dans Tailwind v4, un `leading-*` explicite l’emporte de toute façon sur la hauteur de ligne de la taille : le résultat visuel est le même.
+
+`+[KamoTailwind groupForClass:]` renvoie le groupe de conflit d’une classe (`@"p-4"` donne `@"p"`, `@"hover:text-red-500"` donne `@"text-color"`), ou `nil` quand la classe est inconnue. Elle sert à comprendre pourquoi deux classes sont ou ne sont pas en conflit.
+
+## Variantes de composant
+
+`KamoVariants` décrit les classes d’un composant qui a plusieurs apparences, comme `cva` ou `tailwind-variants` : des classes de base, des variantes nommées avec une chaîne de classes par valeur, des valeurs par défaut, et des variantes composées qui s’appliquent quand plusieurs valeurs sont sélectionnées ensemble.
+
+```objc title="app/Views/PrimaryButton.m"
+#import "PrimaryButton.h"
+
+static KamoVariants *ButtonStyles(void) {
+    static KamoVariants *styles;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        styles = [KamoVariants base:@"inline-flex items-center justify-center rounded-md font-medium transition-colors"
+                           variants:@{
+            @"intent": @{@"primary":   @"bg-blue-600 text-white hover:bg-blue-700",
+                         @"secondary": @"bg-gray-100 text-gray-900 hover:bg-gray-200",
+                         @"danger":    @"bg-red-600 text-white hover:bg-red-700"},
+            @"size":   @{@"sm": @"h-8 px-3 text-sm", @"md": @"h-10 px-4", @"lg": @"h-12 px-6 text-lg"},
+            @"block":  @{@"true": @"w-full"},
+        }
+                          compounds:@[@{@"intent": @"danger", @"size": @"lg", @"class": @"font-bold"}]
+                           defaults:@{@"intent": @"primary", @"size": @"md"}];
+    });
+    return styles;
+}
+
+KamoNode *PrimaryButton(NSString *label, NSDictionary *variant, NSString *_Nullable classes) {
+    return Button([ButtonStyles() classes:variant extra:classes], @{@"type": @"submit"}, label);
+}
+```
+
+```objc
+PrimaryButton(@"Save", @{}, nil);
+PrimaryButton(@"Delete", @{@"intent": @"danger", @"size": @"lg", @"block": @YES}, @"mt-4");
+```
+
+### Sélectionner des variantes
+
+| Méthode | Renvoie |
+| --- | --- |
+| `-classes` | Les classes de la sélection par défaut. |
+| `-classes:selection` | Les classes de `selection`. Les variantes absentes de la sélection prennent leur valeur par défaut. |
+| `-classes:selection extra:classes` | La même chose, puis `classes` fusionnées par-dessus : l’appelant a le dernier mot. |
+
+Les valeurs de sélection peuvent être des chaînes ou des nombres. `@YES` et `@NO` sélectionnent les entrées `"true"` et `"false"` : c’est ainsi que fonctionnent les variantes booléennes comme `block` ci-dessus. `NSNull` annule une valeur par défaut, et une valeur sans entrée ne sélectionne rien.
+
+Les classes sont assemblées dans un ordre fixe : la base, puis les variantes triées par nom, puis les variantes composées dans l’ordre du tableau, puis `extra`. Le résultat passe par `mergeClasses:` : les morceaux suivants remplacent donc les précédents. Dans l’exemple, le `font-bold` de la variante composée danger/lg remplace le `font-medium` de la base.
+
+### Variantes composées
+
+Une variante composée est un dictionnaire de valeurs de variantes, plus une entrée `class`. Elle s’applique quand toutes les variantes listées correspondent. Une valeur peut aussi être un tableau de valeurs acceptées :
+
+```objc
+compounds:@[
+    @{@"intent": @"danger", @"size": @"lg", @"class": @"font-bold"},
+    @{@"intent": @[@"primary", @"danger"], @"size": @"sm", @"class": @"shadow-sm"},
+]
+```
+
+Il existe aussi un constructeur plus court, sans variantes composées : `+base:variants:defaults:`.
+
+Les instances de `KamoVariants` sont immuables et peuvent être partagées sans risque entre threads : c’est pourquoi l’exemple construit l’instance une seule fois avec `dispatch_once` et la réutilise pour chaque requête.
+
+## Inclure Tailwind
+
+### En développement : le build navigateur
+
+`TailwindCDN()` ajoute à la page le build navigateur de Tailwind v4. Il compile les classes qu’il trouve dans le DOM, directement dans le navigateur : il n’y a rien à installer ni à lancer.
+
+```objc
+Document(@"Posts", ^{
+    TailwindCDN();   // <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+}, ^{
+    // ...
+});
+```
+
+L’URL est aussi disponible sous `KamoTailwindCDNURL`. Le build navigateur convient au développement et aux prototypes, mais pas à la production : chaque visiteur télécharge le compilateur, et la page s’affiche un instant sans style tant qu’il n’a pas tourné.
+
+### En production : la CLI autonome
+
+En production, compilez une vraie feuille de style avec la [CLI autonome de Tailwind v4](https://tailwindcss.com/docs/installation/tailwind-cli). C’est un exécutable unique : vous n’avez pas besoin de Node.js. Téléchargez le binaire pour votre plateforme depuis les releases de Tailwind et placez-le dans votre `PATH` :
+
+```sh
+curl -sLO https://github.com/tailwindlabs/tailwindcss/releases/latest/download/tailwindcss-macos-arm64
+chmod +x tailwindcss-macos-arm64
+mv tailwindcss-macos-arm64 /usr/local/bin/tailwindcss
+```
+
+(Sous Linux, utilisez `tailwindcss-linux-x64` ou `tailwindcss-linux-arm64`.)
+
+Les applications créées avec `kamo new` contiennent déjà le fichier d’entrée. Il indique à Tailwind de parcourir les sources Objective-C de `app/` :
+
+```css title="resources/css/app.css"
+@import "tailwindcss";
+@source "../../app";
+```
+
+Compilez la feuille de style, ou recompilez-la à chaque modification pendant que vous travaillez :
+
+```sh
+tailwindcss -i resources/css/app.css -o public/css/tailwind.css --minify   # build
+tailwindcss -i resources/css/app.css -o public/css/tailwind.css --watch    # développement
+```
+
+Chargez-la ensuite depuis le layout. La `WelcomePage.m` générée bascule automatiquement entre les deux :
+
+```objc
+Document(@"Posts", ^{
+    if ([KamoEnv sharedEnv].isProduction) {
+        Stylesheet(@"/css/tailwind.css");
+    } else {
+        TailwindCDN();
+    }
+}, ^{
+    // ...
+});
+```
+
+Les fichiers de `public/` sont servis par le middleware de fichiers statiques, et le `Dockerfile` généré copie `public/` dans l’image. Il ne lance pas la CLI Tailwind pour autant : compilez `public/css/tailwind.css` avant de construire l’image ou de déployer.
+
+<Callout type="note">
+Les nouvelles applications contiennent aussi un `public/css/app.css` écrit à la main, utilisé par les templates `.kamo`. Il n’a rien à voir avec Tailwind, c’est pourquoi la sortie compilée va dans `tailwind.css`. Ne faites pas pointer l’option `-o` de la CLI vers `public/css/app.css`, sauf si vous voulez le remplacer.
+</Callout>
+
+### Écrire des noms de classes complets
+
+La CLI trouve les classes en parcourant vos fichiers comme du texte brut. Elle n’exécute pas votre code : elle ne voit donc que les classes qui apparaissent en entier quelque part dans les sources.
+
+```objc
+// Fonctionne : les deux classes apparaissent sous forme de chaînes complètes.
+P(error ? @"text-red-600" : @"text-gray-600", message);
+
+// Ne fonctionne pas : "text-red-600" n’apparaît jamais dans les sources.
+P([NSString stringWithFormat:@"text-%@-600", color], message);
+```
+
+Il en va de même pour les tables de variantes : gardez des noms de classes complets dans les définitions `KamoVariants` et dans les dictionnaires, comme dans les exemples ci-dessus. Si la valeur vient des données, associez-la à des noms de classes complets dans un dictionnaire :
+
+```objc
+NSDictionary *toneClasses = @{@"red": @"text-red-600", @"green": @"text-green-600"};
+P(toneClasses[tone] ?: @"text-gray-600", message);
+```
+
+Le build navigateur n’a pas cette limite, puisqu’il voit le DOM final. C’est pourquoi une classe dynamique peut sembler fonctionner en développement et disparaître en production : quand cela arrive, cherchez un nom de classe construit par morceaux.
+
+## Tailwind dans les templates .kamo
+
+Tailwind fonctionne de la même façon dans les [templates](/fr/docs/views). En développement, ajoutez le build navigateur à votre layout :
+
+```kamo title="resources/views/layouts/main.kamo"
+<head>
+  <meta charset="utf-8">
+  <title>@yield('title', appName)</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+</head>
+```
+
+En production, ajoutez le dossier des vues au fichier d’entrée pour que la CLI parcoure aussi les templates, puis référencez `/css/tailwind.css` depuis le layout à la place du script :
+
+```css title="resources/css/app.css"
+@import "tailwindcss";
+@source "../../app";
+@source "../views";
+```
+
+La règle des noms de classes complets s’applique aussi aux templates. Préférez une classe complète dans chaque branche à un fragment interpolé :
+
+```kamo
+{{-- Fonctionne --}}
+<p class="{{ post.published ? 'text-green-700' : 'text-gray-500' }}">{{ post.title }}</p>
+
+{{-- Ne fonctionne pas : la CLI ne voit jamais "text-green-700" --}}
+<p class="text-{{ color }}-700">{{ post.title }}</p>
+```
+
+Les nœuds KamoHTML s’affichent sans échappement dans les templates : un composant construit avec `KamoVariants` peut donc aussi être passé à un template comme variable et utilisé là.

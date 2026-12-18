@@ -1,19 +1,24 @@
 ---
 import Logo from './Logo.astro';
 import ThemeToggle from './ThemeToggle.astro';
+import LanguagePicker from './LanguagePicker.astro';
+import { cleanPath, langFromUrl, localePath, useTranslations } from '../i18n';
 
 interface Props { variant?: 'home' | 'docs' }
 const { variant = 'home' } = Astro.props;
-const path = Astro.url.pathname;
+const lang = langFromUrl(Astro.url);
+const t = useTranslations(lang);
+const path = cleanPath(Astro.url);
+const docsHref = localePath(lang, '/docs/installation');
 const links = [
-  { href: '/docs/installation', label: 'Docs', active: path.startsWith('/docs') },
-  { href: 'https://github.com/korastrip/Kamo/tree/main/Examples/blog', label: 'Example' },
-  { href: 'https://github.com/korastrip/Kamo', label: 'GitHub' },
+  { href: docsHref, label: t('nav.docs'), active: path.startsWith(localePath(lang, '/docs')) },
+  { href: 'https://github.com/korastrip/Kamo/tree/main/Examples/blog', label: t('nav.example') },
+  { href: 'https://github.com/korastrip/Kamo', label: t('nav.github') },
 ];
 ---
 <header class="sticky top-0 z-40 border-b border-line bg-paper/90 backdrop-blur">
   <div class={variant === 'home' ? 'rule-container flex h-16 items-center gap-8 px-6 sm:px-8' : 'flex h-16 items-center gap-8 px-5 sm:px-8'}>
-    <a href="/" aria-label="Kamo home"><Logo /></a>
+    <a href={localePath(lang, '/')} aria-label={t('nav.home')}><Logo /></a>
     <nav class="hidden items-center gap-6 text-[0.95rem] md:flex">
       {links.map((link) => (
         <a
@@ -25,8 +30,8 @@ const links = [
       ))}
     </nav>
     <div class="ml-auto flex items-center gap-2">
-      <a href="/docs/installation" class="px-2 text-[0.95rem] text-muted hover:text-ink md:hidden">Docs</a>
-      <button type="button" data-search-open class="grid size-9 place-items-center text-muted hover:text-ink sm:hidden" aria-label="Search">
+      <a href={docsHref} class="px-2 text-[0.95rem] text-muted hover:text-ink md:hidden">{t('nav.docs')}</a>
+      <button type="button" data-search-open class="grid size-9 place-items-center text-muted hover:text-ink sm:hidden" aria-label={t('search.button')}>
         <svg viewBox="0 0 20 20" class="size-[1.05rem]" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="9" cy="9" r="5.5" /><path d="m13 13 4 4" stroke-linecap="round" /></svg>
       </button>
       <button
@@ -35,19 +40,20 @@ const links = [
         class="hidden h-9 w-44 items-center gap-2 border border-line bg-surface px-3 text-sm text-faint transition-colors hover:border-faint sm:flex"
       >
         <svg viewBox="0 0 20 20" class="size-4" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="9" cy="9" r="5.5" /><path d="m13 13 4 4" stroke-linecap="round" /></svg>
-        Search
+        {t('search.button')}
         <kbd class="ml-auto font-sans text-xs">⌘K</kbd>
       </button>
+      <LanguagePicker />
       <ThemeToggle />
       <a
-        href="/docs/installation"
+        href={docsHref}
         class="hidden h-9 items-center gap-2 bg-ink px-4 text-sm font-medium text-paper transition-opacity hover:opacity-90 sm:inline-flex"
       >
-        Get started
+        {t('nav.getStarted')}
         <svg viewBox="0 0 16 16" class="size-3" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
       </a>
       {variant === 'docs' && (
-        <button type="button" data-sidebar-open class="grid size-9 place-items-center text-muted md:hidden" aria-label="Open navigation">
+        <button type="button" data-sidebar-open class="grid size-9 place-items-center text-muted md:hidden" aria-label={t('nav.openMenu')}>
           <svg viewBox="0 0 20 20" class="size-5" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" stroke-linecap="round" /></svg>
         </button>
       )}

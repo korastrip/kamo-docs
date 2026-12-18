@@ -1,0 +1,236 @@
+---
+title: Structure des dossiers
+description: À quoi sert chaque fichier et dossier créé par kamo new, et où placer votre propre code.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Une application Kamo suit une organisation fixe. Le framework, la CLI `kamo` et les générateurs s’accordent tous sur l’emplacement de chaque chose : les contrôleurs dans `app/Controllers`, les templates dans `resources/views`, les migrations dans `database/migrations`, et ainsi de suite. En la respectant, `kamo make:*` place les fichiers là où le build les attend, et quiconque connaît une application Kamo s’y retrouve dans une autre.
+
+Cette page passe en revue tout ce que crée `kamo new blog`.
+
+## Vue d’ensemble
+
+```text
+blog/
+  CMakeLists.txt              comment l’application est compilée
+  main.m                      crée l’application et la lance
+  start/
+    routes.m                  vos routes
+    kernel.m                  vos middlewares
+  app/
+    Controllers/              HomeController.{h,m}
+    Models/                   User.{h,m}
+    Middleware/               (vide)
+    Validators/               (vide)
+    Views/                    WelcomePage.{h,m}, FeatureCard.{h,m}
+  database/
+    migrations/               Migration_<timestamp>_CreateUsers.m
+    seeders/                  (vide)
+  resources/
+    views/                    home.kamo, layouts/main.kamo, partials/nav.kamo
+    css/app.css               point d’entrée Tailwind
+  public/
+    css/app.css  favicon.svg  robots.txt
+  .env  .env.example
+  .gitignore  .dockerignore
+  Dockerfile  Caddyfile  README.md
+```
+
+Les dossiers vides contiennent un fichier `.gitkeep` pour que git les conserve.
+
+## Le dossier racine
+
+### CMakeLists.txt
+
+Les applications Kamo se compilent avec CMake (3.24 ou plus récent). Le `CMakeLists.txt` généré fait deux choses.
+
+D’abord, il trouve Kamo : une copie locale du dépôt si la variable `KAMO_PATH` est définie, sinon une copie installée (`find_package(Kamo CONFIG)`), sinon une copie téléchargée depuis GitHub au tag ou à la branche indiqué par `KAMO_GIT_REF`. La page [Installation](/fr/docs/installation#where-an-application-finds-kamo) explique quand chacune est utilisée.
+
+Ensuite, il compile un unique exécutable qui porte le nom du projet, à partir de `main.m` et de tous les fichiers `.m` sous `start/`, `app/` et `database/`, lié à `Kamo::Kamo` :
+
+```cmake title="CMakeLists.txt"
+file(GLOB_RECURSE app_sources CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/start/*.m"
+  "${CMAKE_CURRENT_SOURCE_DIR}/app/*.m"
+  "${CMAKE_CURRENT_SOURCE_DIR}/database/*.m")
+
+add_executable(${PROJECT_NAME} main.m ${app_sources})
+target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(${PROJECT_NAME} PRIVATE Kamo::Kamo)
+```
+
+Vous n’avez jamais à lister vos fichiers : un nouveau contrôleur ou une nouvelle migration est pris en compte au build suivant. Les sous-dossiers fonctionnent aussi : `app/Controllers/Admin/PostsController.m` est compilé comme n’importe quel autre fichier.
+
+Tout est compilé directement dans l’exécutable, et non dans une bibliothèque, et c’est voulu. Kamo trouve les contrôleurs par leur nom à l’exécution (`"PostsController#index"`) et découvre les migrations et les seeders en examinant les classes présentes dans le binaire. Avec une bibliothèque statique, l’éditeur de liens pourrait écarter ces classes, puisqu’aucun code n’y fait référence.
+
+La racine du projet fait partie du chemin d’inclusion : n’importe quel fichier peut en importer un autre avec un chemin depuis la racine.
+
+```objc title="app/Controllers/PostsController.m"
+#import "PostsController.h"
+#import "app/Models/Post.h"
+#import "app/Validators/PostValidator.h"
+```
+
+Vous pouvez ajouter votre propre code CMake à la fin du fichier, par exemple pour lier une autre bibliothèque avec `target_link_libraries(${PROJECT_NAME} PRIVATE ...)`.
+
+### main.m
+
+`main.m` est le point d’entrée. Il crée l’application, la configure et passe la main à `KamoApplicationMain`, qui démarre le serveur ou exécute une commande selon les arguments :
+
+```objc title="main.m"
+#import <Kamo/Kamo.h>
+
+// Définies dans start/kernel.m et start/routes.m.
+void KamoRegisterMiddleware(KamoApplication *app);
+void KamoRegisterRoutes(KamoRouter *router);
+
+int main(int argc, const char *argv[]) {
+    return KamoApplicationMain(argc, argv, ^(KamoApplication *app) {
+        KamoViewEngine *views = [app useViews];
+        [views setGlobal:@"Blog" forKey:@"appName"];
+
+        // migration:*, db:seed et la base de données par défaut (DB_PATH).
+        [KamoORM registerCommandsWithApplication:app];
+
+        KamoRegisterMiddleware(app);
+        KamoRegisterRoutes(app.router);
+    });
+}
+```
+
+Le block contient le code de démarrage : il s’exécute une seule fois, avant que le serveur démarre ou qu’une commande s’exécute. C’est là que vous installez le moteur de vues, enregistrez modules et services, et lisez la [configuration](/fr/docs/configuration) dont votre application a besoin. Une exception levée dans ce block affiche `error: <name>: <reason>` et termine le processus avec le code 1, au lieu de le faire planter (sous Linux, une exception non interceptée l’interromprait sinon sans aucun message).
+
+Sans argument ou avec `serve`, le binaire démarre le serveur. Tout le reste est une commande : `./build/debug/blog routes`, `./build/debug/blog migration:run`, ou une commande que vous avez enregistrée vous-même. Voir [commandes transmises](/fr/docs/cli#forwarded-commands) et [écrire des commandes](/fr/docs/cli#writing-commands).
+
+### .env et .env.example
+
+`.env` contient la configuration de votre environnement local : `KAMO_ENV`, `HOST`, `PORT`, `APP_KEY`, etc. Il est ignoré par git et Docker, car il contient des secrets. `.env.example` liste les mêmes variables avec une `APP_KEY` vide, et il est fait pour être commité. La page [Configuration](/fr/docs/configuration) traite des deux.
+
+### .gitignore et .dockerignore
+
+`.gitignore` exclut le dossier `build/`, `.env` et `.env.*` (sauf `.env.example`), les fichiers de base SQLite de `database/`, `tmp/`, les dossiers des éditeurs et `compile_commands.json`. `.dockerignore` tient `build/`, `.env*`, `.git/`, la base de données et `tmp/` à l’écart du contexte de build Docker : ni vos secrets ni vos données locales ne se retrouvent dans une image.
+
+### Dockerfile et Caddyfile
+
+Le `Dockerfile` construit une image de production de votre application en trois étapes (toolchain Linux, build, runtime allégé). Le `Caddyfile` est un point de départ pour placer Caddy devant l’application et servir en HTTPS. Les deux sont expliqués sur la page [Déploiement](/fr/docs/deployment).
+
+### README.md
+
+Un court README pour votre projet, avec les commandes de développement, l’organisation des fichiers, les variables de configuration et les étapes de mise en production.
+
+## Le dossier start
+
+`start/` contient les deux fichiers qui assemblent votre application. `main.m` les appelle tous les deux au démarrage.
+
+### routes.m
+
+`start/routes.m` définit `KamoRegisterRoutes`, qui reçoit le routeur :
+
+```objc title="start/routes.m"
+#import <Kamo/Kamo.h>
+#import "app/Views/WelcomePage.h"
+
+void KamoRegisterRoutes(KamoRouter *router) {
+    [[router get:@"/" action:@"HomeController#index"] as:@"home"];
+
+    [[router get:@"/html" handler:^id(KamoContext *ctx) {
+        return WelcomePage(@[@"Routing", @"Controllers", @"Edge-like views", @"KamoHTML + Tailwind", @"SQLite ORM"]);
+    }] as:@"html"];
+
+    [router get:@"/health" handler:^id(KamoContext *ctx) {
+        return @{@"status": @"ok"};
+    }];
+}
+```
+
+Les trois routes générées illustrent les trois types de handlers habituels : une action de contrôleur qui rend un template, un block qui renvoie une page construite avec KamoHTML, et un block qui renvoie un dictionnaire, envoyé en JSON. Pour en savoir plus, voir la page [Routage](/fr/docs/routing).
+
+### kernel.m
+
+`start/kernel.m` définit `KamoRegisterMiddleware`. Celui qui est généré enregistre, dans cet ordre : le logger de requêtes, les fichiers statiques de `public/`, la surcharge de méthode pour les formulaires HTML, les en-têtes de sécurité, les sessions, la protection CSRF et l’authentification, ainsi que les middlewares nommés `auth` et `guest` que vous pouvez attacher aux routes. L’ordre compte ; la page [Middlewares](/fr/docs/middleware) explique pourquoi.
+
+## Le dossier app
+
+`app/` contient l’essentiel de votre code. Chaque sous-dossier a un générateur qui y crée des fichiers correctement nommés.
+
+### Controllers
+
+Les contrôleurs regroupent les actions qui traitent les requêtes, en général un contrôleur par ressource : `PostsController`, `UsersController`. Chacun est une sous-classe de `KamoController`, avec un fichier d’en-tête et un fichier d’implémentation. `kamo make:controller post --resource` crée `app/Controllers/PostsController.{h,m}` avec les sept actions RESTful. Voir [Contrôleurs](/fr/docs/controllers).
+
+Le `HomeController` généré a une seule action, `index:`, qui rend `resources/views/home.kamo`.
+
+### Models
+
+Les modèles sont des sous-classes de `KamoModel`, une par table : `Post` pour `posts`, `User` pour `users`. Leurs colonnes sont des déclarations `@property`. `kamo make:model post --migration` crée `app/Models/Post.{h,m}` et une migration pour sa table. Voir [Modèles](/fr/docs/models).
+
+Le modèle `User` généré a `id`, `email`, `password` et les timestamps. Il adopte `KamoAuthenticatable` pour pouvoir se connecter, masque `password` dans le JSON et hache un mot de passe en clair dans `-beforeSave` : vous n’en stockez jamais un par accident.
+
+### Middleware
+
+Vos propres classes de middleware, créées avec `kamo make:middleware`. Une classe de middleware ne s’exécute qu’une fois enregistrée dans `start/kernel.m`, globalement ou sous un nom.
+
+### Validators
+
+Les schémas de validation, une classe par formulaire ou par payload : `CreatePostValidator`, `LoginValidator`. `kamo make:validator create_post` crée une classe dotée d’une méthode `+schema` mise en cache, que vous passez à `[ctx validate:]`. Voir [Validation](/fr/docs/validation).
+
+### Views
+
+Les pages et composants écrits en Objective-C avec [KamoHTML](/fr/docs/kamo-html). Un composant est une simple fonction C qui renvoie un `KamoNode`, comme `KamoNode *PostCard(Post *post, NSString *classes)`. `kamo make:component post_card` en crée un.
+
+Le `WelcomePage` généré est un document HTML complet (servi sur `/html`), et `FeatureCard` un petit composant qu’il utilise.
+
+<Callout type="note">Ne confondez pas `app/Views` et `resources/views`. `app/Views` contient du code Objective-C compilé dans le binaire. `resources/views` contient des templates `.kamo` lus à l’exécution.</Callout>
+
+## Le dossier database
+
+### migrations
+
+Chaque migration est un unique fichier `.m` (sans en-tête) contenant une sous-classe de `KamoMigration` avec les méthodes `up:` et `down:`. Le fichier et la classe portent le même nom, avec un horodatage UTC, comme `Migration_20261218120000_CreatePosts`, et les migrations s’exécutent dans cet ordre. `kamo make:migration create_posts` en crée une. Voir [Migrations](/fr/docs/migrations).
+
+Une nouvelle application contient `Migration_<timestamp>_CreateUsers.m`, qui crée la table `users` du modèle `User`.
+
+### seeders
+
+Les seeders remplissent la base de données, pour le développement ou pour une nouvelle installation. Chacun est une sous-classe de `KamoSeeder` dans un unique fichier `.m`, comme `database/seeders/DemoSeeder.m`. `kamo db:seed` les exécute tous. Voir [Seeding](/fr/docs/seeding).
+
+### Le fichier de base de données
+
+La base SQLite elle-même est créée par la première commande qui l’utilise, en général `kamo migration:run`, dans `database/app.sqlite3` (la variable `DB_PATH` permet de changer cet emplacement). Tant que la base est ouverte, SQLite crée aussi `app.sqlite3-wal` et `app.sqlite3-shm` à côté. Les trois fichiers sont ignorés par git.
+
+## Le dossier resources
+
+### views
+
+`resources/views` contient les [templates](/fr/docs/views), avec l’extension `.kamo`. Une vue est désignée par son chemin sans l’extension : `[ctx view:@"posts/index" with:...]` rend `resources/views/posts/index.kamo`. Une nouvelle application contient :
+
+- `layouts/main.kamo`, le layout HTML, que les pages étendent avec `@layout('layouts/main')` ;
+- `partials/nav.kamo`, la barre de navigation, incluse par le layout ;
+- `home.kamo`, la page d’accueil.
+
+Les templates sont lus à l’exécution, pas compilés dans le binaire : ils doivent donc être déployés à côté de lui. En développement, ils sont rechargés quand ils changent, sans recompilation.
+
+### css/app.css
+
+`resources/css/app.css` est le point d’entrée de la CLI autonome de Tailwind CSS, qui transforme les classes utilisées dans `app/` en feuille de style :
+
+```text title="resources/css/app.css"
+@import "tailwindcss";
+@source "../../app";
+```
+
+Il est facultatif : rien ne le lit tant que vous ne lancez pas Tailwind. Voir [Tailwind CSS](/fr/docs/tailwind).
+
+## Le dossier public
+
+Les fichiers de `public/` sont servis tels quels par le middleware de fichiers statiques : `public/robots.txt` répond à `/robots.txt`. Une nouvelle application contient `favicon.svg`, `robots.txt` et `css/app.css`, une petite feuille de style écrite à la main et utilisée par les templates. Placez-y les images, polices, scripts et le CSS compilé.
+
+Les fichiers cachés (dont le nom commence par un point) ne sont jamais servis (sauf sous `.well-known/`), et les chemins ne peuvent pas sortir du dossier.
+
+## Créés plus tard
+
+Quelques dossiers apparaissent une fois que vous commencez à travailler :
+
+- `build/` contient les dossiers de build CMake : `build/debug` pour `kamo serve` et les autres commandes, `build/release` pour `kamo build --release` (et pour les commandes transmises quand `KAMO_BUILD=release` est défini). Le journal du dernier build silencieux se trouve dans `build/debug/kamo-build.log`. Supprimez `build/` pour repartir d’un build vierge.
+- `tmp/sessions/` contient les fichiers de session quand `SESSION_DRIVER=file`.
+- `public/css/tailwind.css` apparaît quand vous compilez la feuille de style Tailwind pour la production.

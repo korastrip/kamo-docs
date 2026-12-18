@@ -1,4 +1,6 @@
 ---
+import { langFromUrl, useTranslations } from '../i18n';
+const t = useTranslations(langFromUrl(Astro.url));
 interface Props { command: string }
 const { command } = Astro.props;
 ---
@@ -8,7 +10,7 @@ const { command } = Astro.props;
   <button
     type="button"
     class="ml-4 grid size-8 place-items-center text-faint transition-colors hover:text-ink"
-    aria-label="Copy command"
+    aria-label={t('code.copy')}
     data-copy={command}
   >
     <svg viewBox="0 0 20 20" class="size-4" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="7" width="10" height="10" /><path d="M13 7V3H3v10h4" /></svg>

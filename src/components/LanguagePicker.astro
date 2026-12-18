@@ -1,0 +1,28 @@
+---
+import { langFromUrl, switchPath, useTranslations } from '../i18n';
+
+const lang = langFromUrl(Astro.url);
+const t = useTranslations(lang);
+const other = lang === 'en' ? 'fr' : 'en';
+const href = switchPath(Astro.url, other);
+---
+<a
+  data-language-picker
+  href={href}
+  hreflang={other}
+  lang={other}
+  class="grid h-9 min-w-9 place-items-center px-1.5 font-mono text-xs font-medium uppercase tracking-wide text-muted transition-colors hover:text-ink"
+  aria-label={`${t('nav.language')}: ${other === 'fr' ? 'Français' : 'English'}`}
+  title={other === 'fr' ? 'Français' : 'English'}
+>
+  {other}
+</a>
+
+<script>
+  // Anchors are shared between languages, so keep the current section when switching.
+  document.querySelectorAll<HTMLAnchorElement>('[data-language-picker]').forEach((link) => {
+    link.addEventListener('click', () => {
+      if (location.hash) link.hash = location.hash;
+    });
+  });
+</script>

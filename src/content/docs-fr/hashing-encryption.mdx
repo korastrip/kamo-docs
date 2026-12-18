@@ -1,0 +1,266 @@
+---
+title: Hachage et chiffrement
+description: Hachez les mots de passe avec PBKDF2, générez des jetons sûrs, et chiffrez ou signez des valeurs avec la clé de l’application.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Le module de sécurité de Kamo s’appuie sur la libcrypto d’OpenSSL et expose trois outils, du plus haut niveau au plus bas :
+
+- `KamoHash` hache les mots de passe. Il est volontairement lent, pour qu’une base de données volée coûte cher à casser.
+- `KamoEncrypter` chiffre et signe des valeurs avec votre `APP_KEY`. Les sessions l’utilisent ; vous pouvez vous en servir pour des liens signés, des cookies chiffrés ou des colonnes chiffrées.
+- `KamoCrypto` regroupe les primitives : octets aléatoires sûrs, SHA-256, HMAC, base64url, comparaison en temps constant et AES-256-GCM.
+
+Les trois s’utilisent sans risque depuis n’importe quel thread. Ils sont disponibles avec `#import <Kamo/Kamo.h>`, ou `#import <KamoSecurity/KamoSecurity.h>` seul.
+
+## Hacher les mots de passe
+
+Ne stockez jamais de mots de passe, seulement leurs hachés. `KamoHash` utilise PBKDF2-HMAC-SHA256 avec un sel aléatoire par mot de passe et 600 000 itérations par défaut, la recommandation de l’OWASP en 2023 :
+
+```objc
+KamoHash *hasher = [KamoHash sharedHasher];
+
+NSString *hash = [hasher hash:@"correct horse battery staple"];
+// $pbkdf2-sha256$i=600000$8nQe0eZr1pq8rN2Ox3iVpA$Qm9v...
+
+BOOL ok = [hasher verify:@"correct horse battery staple" againstHash:hash];   // YES
+```
+
+En pratique, vous les appelez rarement vous-même. L’usage courant consiste à hacher dans le modèle et à laisser l’[authentification](/fr/docs/authentication) vérifier :
+
+```objc title="app/Models/User.m"
+- (void)beforeSave {
+    if ([self isDirty:@"password"] && self.password && ![self.password hasPrefix:@"$pbkdf2"]) {
+        self.password = [[KamoHash sharedHasher] hash:self.password];
+    }
+}
+```
+
+`verify:againstHash:` compare en temps constant, renvoie `NO` pour un haché `nil` ou malformé, et ne lève jamais d’exception. Vous pouvez donc l’appeler sans risque avec ce que contient la base.
+
+### Format des hachés
+
+Les hachés sont des chaînes autodescriptives dans le style PHC :
+
+```text
+$pbkdf2-sha256$i=600000$<salt>$<hash>
+```
+
+Le sel (16 octets) et le haché (32 octets) sont en base64url sans padding. Comme le nombre d’itérations fait partie de la chaîne, la vérification utilise toujours les paramètres avec lesquels le haché a été créé : changer le coût ne casse jamais les mots de passe existants. Les hachés qui annoncent plus de 10 000 000 d’itérations sont rejetés, pour qu’une ligne trafiquée ne puisse pas monopoliser un CPU.
+
+### Choisir le coût
+
+Au coût par défaut, un hachage prend environ 0,3 à 1 seconde selon la machine. C’est voulu, mais cela signifie aussi que les requêtes de connexion sont lentes par conception, tout comme les tests qui créent des utilisateurs.
+
+Réglez le coût du hasher partagé avec une variable d’environnement :
+
+```dotenv title=".env"
+HASH_ITERATIONS=600000
+```
+
+Dans les tests, baissez-le, soit sur le hasher partagé, soit avec un hasher dédié :
+
+```objc
+[KamoHash sharedHasher].iterations = 1000;
+
+KamoHash *fast = [[KamoHash alloc] initWithIterations:1000];
+```
+
+Aucun minimum n’est imposé : veillez à ce qu’un réglage de test n’arrive jamais en production.
+
+### Mettre à niveau les anciens hachés
+
+Quand vous augmentez le coût, les hachés existants continuent de fonctionner avec leur ancien coût. `needsRehash:` indique si un haché a été produit avec d’autres paramètres, ou s’il est malformé :
+
+```objc
+if ([hasher verify:password againstHash:user.password] && [hasher needsRehash:user.password]) {
+    user.password = [hasher hash:password];
+    [user save:NULL];
+}
+```
+
+`KamoAuth` le fait pour vous après une connexion réussie, quand votre user provider implémente `updatePasswordHash` (voir [User Providers](/fr/docs/authentication#user-providers)).
+
+## La clé de l’application
+
+Tout ce qui chiffre ou signe dérive ses clés de `APP_KEY`. Deux formats sont acceptés :
+
+- `base64:` suivi du base64 d’octets aléatoires (alphabet standard ou URL-safe, au moins 16 octets une fois décodé). C’est ce qu’écrivent `kamo new` et `kamo key:generate`, avec 32 octets.
+- N’importe quelle chaîne d’au moins 32 caractères.
+
+```dotenv title=".env"
+APP_KEY=base64:J2v8m4yL0VZt7uY2n1aQ6cX0bR9sE3kP5wD8fH1jK4o=
+```
+
+```sh
+kamo key:generate   # écrit une nouvelle APP_KEY dans .env
+```
+
+Une clé définie mais trop courte lève une exception à sa première utilisation. Quand `APP_KEY` est absente :
+
+- en production, une exception est levée : chaque requête qui a besoin d’une session répond 500, et le log vous dit de lancer `kamo key:generate` ;
+- en développement et en test, Kamo journalise un avertissement et utilise une clé temporaire aléatoire : les sessions et les valeurs chiffrées ne survivent donc pas à un redémarrage.
+
+Les commandes qui ne servent jamais de HTTP, comme `migration:run`, fonctionnent sans clé.
+
+<Callout type="warning">
+Traitez `APP_KEY` comme un mot de passe : gardez-la hors du gestionnaire de versions et utilisez-en une différente par environnement. La changer déconnecte tout le monde et rend illisible toute valeur chiffrée ou signée avec l’ancienne clé.
+</Callout>
+
+Kamo n’utilise jamais la clé brute directement. Il en dérive deux clés indépendantes de 32 octets avec HKDF-SHA256 (sel `kamo`, info `kamo:encrypt` et `kamo:sign`), si bien que le même secret ne sert jamais à deux algorithmes.
+
+## Chiffrer des valeurs
+
+`KamoEncrypter` chiffre avec AES-256-GCM, qui garantit à la fois la confidentialité et l’intégrité : une valeur modifiée ne se déchiffre pas en charabia, son déchiffrement échoue purement et simplement.
+
+```objc
+KamoEncrypter *encrypter = [KamoEncrypter defaultEncrypter];
+
+NSString *secret = [encrypter encryptString:@"4242 4242 4242 4242" purpose:@"billing.card"];
+// "v1.Yq3..." : utilisable tel quel dans une URL ou un cookie
+
+NSString *clear = [encrypter decryptString:secret purpose:@"billing.card"];
+// nil si la valeur a été trafiquée, produite avec une autre clé ou pour un autre usage
+```
+
+Chaque appel utilise un nouvel IV aléatoire : chiffrer deux fois la même chaîne donne donc deux résultats différents. La sortie est `v1.` suivi du base64url de `IV || ciphertext || tag`. `encryptData:purpose:` et `decryptData:purpose:` font de même pour `NSData`.
+
+`+defaultEncrypter` est construit à partir de `APP_KEY` à la première utilisation et partagé par tout le processus. Pour utiliser une autre clé, créez le vôtre :
+
+```objc
+NSError *error = nil;
+KamoEncrypter *encrypter = [[KamoEncrypter alloc] initWithAppKey:otherKey error:&error];
+if (!encrypter) NSLog(@"%@", error.localizedDescription);   // KamoSecurityErrorInvalidKey
+```
+
+Dans les tests, `+ephemeralEncrypter` vous en fournit un avec une clé aléatoire, et `+setDefaultEncrypter:` remplace l’instance partagée (`nil` lui fait relire l’environnement).
+
+### Usages
+
+Chaque appel prend une chaîne `purpose` (l’usage prévu), mêlée aux données authentifiées (chiffrement) ou au MAC (signatures). Une valeur produite pour un usage ne se vérifie jamais pour un autre, même avec la même clé. Cela empêche qu’une valeur que vous distribuez à un endroit, par exemple un cookie chiffré, soit rejouée ailleurs, là où elle serait jugée fiable.
+
+Utilisez un usage distinct et explicite pour chaque cas : `@"unsubscribe"`, `@"invite"`, `@"users.ssn"`. Kamo utilise lui-même `session` (sessions en cookie) et `session-id` (identifiants de session signés) : ne les réutilisez pas.
+
+## Signer des valeurs
+
+Parfois, une valeur n’a pas besoin d’être secrète, seulement infalsifiable : un identifiant d’utilisateur dans un lien de désabonnement, un identifiant de panier dans un cookie. La signature laisse la valeur lisible et y ajoute un HMAC-SHA256 :
+
+```objc
+NSString *token = [[KamoEncrypter defaultEncrypter] sign:[user.id stringValue] purpose:@"unsubscribe"];
+// base64url("42") + "." + base64url(HMAC)
+```
+
+```objc title="start/routes.m"
+[router get:@"/unsubscribe" handler:^id(KamoContext *ctx) {
+    NSString *userId = [[KamoEncrypter defaultEncrypter] unsign:[ctx.request input:@"token"] purpose:@"unsubscribe"];
+    if (!userId) KamoAbort(403, @"This link is invalid.");
+    // ... désabonner l’utilisateur
+    return @"You will not receive these emails anymore.";
+}];
+```
+
+`unsign:purpose:` renvoie la valeur d’origine, ou `nil` si la signature ne correspond pas. N’importe qui peut décoder la partie base64url et lire la valeur : signez ce qui ne doit pas être modifié, chiffrez ce qui doit rester privé.
+
+`macForData:purpose:` renvoie le HMAC-SHA256 brut calculé avec la clé de signature dérivée, si vous avez besoin de construire votre propre format.
+
+### Liens à durée limitée
+
+Les valeurs signées et chiffrées n’expirent pas d’elles-mêmes. Quand un lien ne doit fonctionner qu’un temps, placez la date d’expiration dans la valeur et vérifiez-la :
+
+```objc
+KamoEncrypter *encrypter = [KamoEncrypter defaultEncrypter];
+NSTimeInterval expires = [[NSDate date] timeIntervalSince1970] + 24 * 3600;
+NSString *token = [encrypter sign:[NSString stringWithFormat:@"%@|%.0f", invite.id, expires] purpose:@"invite"];
+```
+
+```objc
+NSString *value = [encrypter unsign:[ctx.request input:@"token"] purpose:@"invite"];
+NSArray<NSString *> *parts = [value componentsSeparatedByString:@"|"];
+if (parts.count != 2 || parts[1].doubleValue < [[NSDate date] timeIntervalSince1970]) {
+    KamoAbort(403, @"This invitation has expired.");
+}
+```
+
+Ces valeurs sont sans état : impossible d’en révoquer une avant son expiration, et elle fonctionne autant de fois qu’on veut. Pour les secrets à usage unique, comme les liens de réinitialisation de mot de passe, générez plutôt un jeton aléatoire, stockez son haché SHA-256 avec une date d’expiration et supprimez-le une fois utilisé, comme le font les [jetons d’API](/fr/docs/authentication#api-tokens).
+
+## Jetons aléatoires et hachés
+
+`KamoCrypto` expose les primitives sur lesquelles repose le reste du module. Servez-vous-en quand vous construisez vos propres fonctionnalités de sécurité.
+
+### Valeurs aléatoires
+
+```objc
+NSData *bytes = [KamoCrypto randomBytes:32];
+NSString *token = [KamoCrypto randomToken];                   // 32 octets, 43 caractères base64url
+NSString *code = [KamoCrypto randomTokenWithByteLength:16];   // 22 caractères
+```
+
+Elles proviennent du générateur cryptographiquement sûr d’OpenSSL (`RAND_bytes`). `randomToken` est ce qu’utilise Kamo pour les identifiants de session, les jetons CSRF et les jetons d’API. Une défaillance du générateur lève une exception, puisqu’il n’existe aucun moyen sûr de continuer.
+
+### Hachage et HMAC
+
+```objc
+NSString *hex = [KamoCrypto sha256Hex:@"abc"];    // hexadécimal en minuscules des octets UTF-8
+NSData *digest = [KamoCrypto sha256:data];
+NSData *mac = [KamoCrypto hmacSHA256:payload key:secret];
+NSData *derived = [KamoCrypto hkdfSHA256:inputKey salt:salt info:info length:32];   // HKDF (RFC 5869)
+```
+
+SHA-256 est rapide, ce qui le rend adapté aux valeurs à forte entropie comme les jetons aléatoires (c’est ainsi que sont stockés les jetons d’accès) et inadapté aux mots de passe : utilisez `KamoHash` pour ceux-là.
+
+HMAC est ce qu’il vous faut pour vérifier des webhooks. Pour un fournisseur qui signe le corps brut avec un secret partagé et envoie le condensat hexadécimal dans un en-tête :
+
+```objc
+NSData *secret = [[[KamoEnv sharedEnv] get:@"WEBHOOK_SECRET" default:@""] dataUsingEncoding:NSUTF8StringEncoding];
+NSData *expected = [KamoCrypto hmacSHA256:ctx.request.body key:secret];
+NSString *received = [ctx.request header:@"X-Signature"];
+if (![KamoCrypto constantTimeEqualStrings:[KamoCrypto hexEncode:expected] to:received]) {
+    KamoAbort(401, @"Bad signature");
+}
+```
+
+Pensez à exclure le chemin du webhook de la [protection CSRF](/fr/docs/csrf#excluding-routes).
+
+### Comparer des secrets
+
+Comparez les secrets avec les fonctions en temps constant, jamais avec `isEqual:` ou `isEqualToString:`. Celles-ci s’arrêtent dès qu’un octet diffère, ce qui révèle par le temps de réponse quelle part d’une tentative était correcte :
+
+```objc
+BOOL same = [KamoCrypto constantTimeEqualStrings:submitted to:expected];
+BOOL sameData = [KamoCrypto constantTimeEqual:dataA to:dataB];
+```
+
+La durée ne dépend que des longueurs. Un `nil` d’un côté ou de l’autre renvoie `NO`.
+
+### Encodage
+
+```objc
+NSString *b64 = [KamoCrypto base64URLEncode:data];   // RFC 4648 section 5, sans padding
+NSData *decoded = [KamoCrypto base64URLDecode:b64];  // padding facultatif ; nil si l’entrée est invalide
+NSString *hexString = [KamoCrypto hexEncode:data];
+```
+
+### AES-256-GCM
+
+`KamoEncrypter` est le bon outil pour la plupart des besoins de chiffrement. Si vous gérez les clés vous-même, les fonctions sous-jacentes sont disponibles :
+
+```objc
+NSError *error = nil;
+NSData *box = [KamoCrypto encryptAES256GCM:plaintext key:key32 aad:nil error:&error];
+NSData *plain = [KamoCrypto decryptAES256GCM:box key:key32 aad:nil];   // nil si trafiqué
+```
+
+La clé doit faire 32 octets. La sortie se compose d’un IV aléatoire de 12 octets, du texte chiffré, puis d’un tag de 16 octets. Le paramètre facultatif `aad` (additional authenticated data) est authentifié mais pas chiffré, et doit être identique au déchiffrement.
+
+### Erreurs
+
+Les méthodes susceptibles d’échouer remplissent une `NSError` dans `KamoSecurityErrorDomain` :
+
+| Code | Signification |
+| --- | --- |
+| `KamoSecurityErrorInvalidKey` | La clé est absente, trop courte ou malformée. |
+| `KamoSecurityErrorCryptoFailure` | libcrypto a signalé une erreur. |
+| `KamoSecurityErrorSessionTooLarge` | Une session en cookie ne tient pas dans un cookie. |
+| `KamoSecurityErrorSerialization` | Une valeur n’a pas pu être sérialisée. |
+| `KamoSecurityErrorIO` | Un stockage sur fichier n’a pas pu lire ou écrire. |
+| `KamoSecurityErrorMissingProvider` | Le user provider n’a pas une méthode dont l’opération a besoin (par exemple pour enregistrer les jetons d’accès). |

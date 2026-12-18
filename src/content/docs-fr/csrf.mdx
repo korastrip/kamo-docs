@@ -1,0 +1,209 @@
+---
+title: Protection CSRF
+description: Rejetez les soumissions de formulaires forgées grâce à des jetons par session, et envoyez des en-têtes de sécurité adaptés.
+---
+
+import Callout from '../../components/Callout.astro';
+
+La falsification de requête intersite (CSRF, *cross-site request forgery*) est une attaque dans laquelle un autre site fait envoyer une requête à votre application par le navigateur de vos utilisateurs. Le navigateur joint votre cookie de session : sans protection, la requête s’exécuterait au nom de l’utilisateur connecté. Un formulaire caché sur `evil.example` pourrait ainsi envoyer un `POST` vers `/posts/42` avec `_method=DELETE`.
+
+Kamo bloque cette attaque avec le motif du jeton synchronisé (*synchronizer token pattern*). Chaque session reçoit un jeton secret aléatoire. Chaque formulaire que vous affichez l’inclut, et chaque requête qui modifie l’état doit le renvoyer. Un autre site ne peut pas lire ce jeton : il ne peut donc pas forger de requête valide.
+
+Cette page présente aussi `KamoShieldMiddleware`, qui ajoute des en-têtes de sécurité comme `X-Frame-Options` et, si vous le souhaitez, HSTS et une Content Security Policy.
+
+## Fonctionnement
+
+`KamoCSRFMiddleware` s’exécute à chaque requête :
+
+1. Il s’assure que la session possède un jeton (32 octets aléatoires, en base64url), stocké sous la clé de session `_csrf_token`.
+2. Pour les requêtes `POST`, `PUT`, `PATCH` et `DELETE`, il lit le jeton envoyé dans l’en-tête `X-CSRF-Token`, ou à défaut dans le champ `_csrf` du formulaire ou du corps JSON, et le compare en temps constant avec celui de la session.
+3. Un jeton absent ou différent interrompt la requête avec `403 Invalid or missing CSRF token`.
+4. Il partage le jeton avec vos vues sous les noms `csrfToken` et `csrfField`.
+
+Les requêtes `GET`, `HEAD` et `OPTIONS` ne sont jamais vérifiées : raison de plus pour ne jamais modifier de données dans un handler `GET`.
+
+Le jeton reste le même pendant toute la durée de vie de la session : plusieurs onglets et le bouton Retour continuent donc de fonctionner.
+
+## Mise en place
+
+Le middleware est enregistré dans `start/kernel.m` des nouvelles applications. Il a besoin de la session : il doit donc venir après `KamoSessionMiddleware`.
+
+```objc title="start/kernel.m"
+[app use:[KamoShieldMiddleware middleware]];     // en-têtes de sécurité
+[app use:[KamoSessionMiddleware middleware]];    // ctx.session
+[app use:[KamoCSRFMiddleware middleware]];       // a besoin de la session
+```
+
+S’il est enregistré avant le middleware de session, une exception est levée à la première requête, avec un message qui explique l’ordre attendu.
+
+<Callout type="note">
+Le jeton est créé à la première requête qui traverse le middleware : dès que la protection CSRF est active, chaque visiteur reçoit donc un cookie de session, même avant de se connecter.
+</Callout>
+
+## Formulaires dans les templates
+
+Affichez la variable `csrfField` dans chaque formulaire en `POST`. Elle produit un champ caché, et s’affiche sans échappement car c’est un `KamoRenderable` :
+
+```kamo
+<form method="POST" action="{{ route('posts.store') }}">
+  {{ csrfField }}
+  <input name="title" value="{{ old('title') }}">
+  <button>Create</button>
+</form>
+```
+
+```html
+<input type="hidden" name="_csrf" value="kA4p3X...">
+```
+
+Le helper `csrfField()` produit le même champ à partir de la variable `csrfToken`, et `csrfToken` seul vous donne le jeton brut.
+
+Les formulaires de modification ou de suppression utilisent la surcharge de méthode (*method spoofing*) : `KamoMethodSpoofingMiddleware` lit le champ `_method`. Le navigateur envoie quand même un `POST` : le jeton est donc exigé comme d’habitude.
+
+```kamo
+<form method="POST" action="{{ route('posts.destroy', { id: post.id }) }}">
+  {{ csrfField }}
+  <input type="hidden" name="_method" value="DELETE">
+  <button>Delete</button>
+</form>
+```
+
+## Formulaires en KamoHTML
+
+Les pages [KamoHTML](/fr/docs/kamo-html) n’ont pas accès aux variables de template. Lisez le jeton avec `KamoCSRFToken(ctx)` et ajoutez vous-même le champ caché. Un petit composant permet de s’en tenir à une ligne par formulaire :
+
+```objc title="app/Views/CSRFField.m"
+#import "CSRFField.h"
+
+KamoNode *CSRFField(KamoContext *ctx) {
+    return Input(nil, @{@"type": @"hidden", @"name": @"_csrf", @"value": KamoCSRFToken(ctx) ?: @""});
+}
+```
+
+```objc
+Form(@"space-y-4", @{@"method": @"post", @"action": @"/posts"}, ^{
+    CSRFField(ctx);
+    Input(@"w-full rounded border px-3 py-2", @{@"name": @"title"});
+    Button(@"rounded bg-blue-600 px-4 py-2 text-white", @{@"type": @"submit"}, @"Create");
+});
+```
+
+`KamoCSRFToken(ctx)` renvoie le jeton de la session, en le créant si besoin, ou `nil` s’il n’y a pas de session.
+
+## Requêtes JavaScript
+
+Pour les appels `fetch` et les autres scripts, envoyez le jeton dans l’en-tête `X-CSRF-Token`. Placez-le dans une balise meta de votre layout :
+
+```kamo title="resources/views/layouts/main.kamo"
+<meta name="csrf-token" content="{{ csrfToken }}">
+```
+
+Puis lisez-le au moment d’envoyer vos requêtes :
+
+```js title="JavaScript"
+const token = document.querySelector('meta[name="csrf-token"]').content;
+
+await fetch('/posts/42/like', {
+  method: 'POST',
+  headers: { 'X-CSRF-Token': token, 'Accept': 'application/json' },
+});
+```
+
+Un corps JSON avec une clé `_csrf` fonctionne aussi, mais l’en-tête est plus simple puisqu’il ne touche pas à vos données.
+
+## Exclure des routes
+
+Certains endpoints ne peuvent pas envoyer de jeton : les webhooks des prestataires de paiement, par exemple. Listez-les dans `exceptPaths` :
+
+```objc title="start/kernel.m"
+KamoCSRFMiddleware *csrf = [KamoCSRFMiddleware middleware];
+csrf.exceptPaths = @[@"/webhooks/stripe", @"/api/*"];
+[app use:csrf];
+```
+
+Une entrée est soit un chemin exact, soit un préfixe terminé par `*`. `/api/*` correspond à `/api` et à tout ce qui se trouve sous `/api/`. Les routes exclues doivent authentifier leurs appelants autrement, par exemple en vérifiant une signature pour les webhooks.
+
+<Callout type="warning">
+Exclure un chemin retire aussi la protection CSRF pour les navigateurs qui l’appellent avec le cookie de session. Si vous excluez `/api/*`, assurez-vous que ces routes n’acceptent que des [jetons Bearer](/fr/docs/authentication#api-tokens), par exemple avec un `KamoRequireAuthMiddleware` dont `guards` vaut `@[KamoAuthGuardToken]`. L’attribut `SameSite=Lax` du cookie de session bloque les requêtes `POST` intersites dans les navigateurs actuels, mais il ne doit pas être votre seule ligne de défense.
+</Callout>
+
+### Requêtes avec un jeton Bearer
+
+Les requêtes qui portent un en-tête `Authorization: Bearer` ne sont jamais vérifiées, quel que soit leur chemin. Un navigateur ne peut pas joindre cet en-tête à une requête intersite sans requête de pré-vérification CORS (*preflight*), et le guard par jeton de Kamo ne se rabat jamais sur le cookie de session : une requête forgée avec un faux jeton Bearer est tout simplement anonyme. Les clients d’API qui utilisent des [jetons d’accès](/fr/docs/authentication#api-tokens) n’ont pas du tout à se soucier des jetons CSRF.
+
+### Changer les noms du champ et de l’en-tête
+
+```objc
+KamoCSRFMiddleware *csrf = [KamoCSRFMiddleware middleware];
+csrf.fieldName = @"_token";          // par défaut @"_csrf"
+csrf.headerName = @"X-XSRF-Token";   // par défaut @"X-CSRF-Token"
+```
+
+<Callout type="warning">
+`csrfField` et `csrfField()` produisent toujours un champ nommé `_csrf`. Si vous changez `fieldName`, écrivez vous-même le champ caché avec `csrfToken`.
+</Callout>
+
+## En-têtes de sécurité
+
+`KamoShieldMiddleware` ajoute quelques en-têtes de réponse qui comblent des failles courantes. Enregistrez-le tôt, comme le font les nouvelles applications :
+
+```objc title="start/kernel.m"
+[app use:[KamoShieldMiddleware middleware]];
+```
+
+Par défaut, il envoie :
+
+| En-tête | Par défaut | Protège contre |
+| --- | --- | --- |
+| `X-Frame-Options` | `SAMEORIGIN` | Le clickjacking : les autres sites ne peuvent pas afficher vos pages dans un cadre. |
+| `X-Content-Type-Options` | `nosniff` | Les navigateurs qui devinent un type de contenu différent de celui envoyé. |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | La fuite d’URL complètes vers d’autres sites. |
+| `Cross-Origin-Opener-Policy` | `same-origin` | Les fenêtres d’autres origines qui gardent une référence vers les vôtres. |
+
+Chacun peut être modifié, ou désactivé avec `nil` (`NO` pour `noSniff`) :
+
+```objc
+KamoShieldMiddleware *shield = [KamoShieldMiddleware middleware];
+shield.frameOptions = @"DENY";
+shield.referrerPolicy = @"no-referrer";
+shield.crossOriginOpenerPolicy = nil;   // non envoyé
+[app use:shield];
+```
+
+Les en-têtes sont définis avant l’exécution de votre handler : un handler peut donc remplacer n’importe lequel d’entre eux pour une réponse donnée, ou en supprimer un en passant `nil` :
+
+```objc
+// Un widget intégrable : n’importe quel site peut afficher cette page dans un cadre.
+[ctx.response header:@"X-Frame-Options" value:nil];
+[ctx.response header:@"Content-Security-Policy" value:@"frame-ancestors *"];
+```
+
+### HSTS
+
+HTTP Strict Transport Security indique aux navigateurs de n’utiliser que HTTPS pour votre domaine. Il est désactivé par défaut, car l’activer sur un site qui n’est pas entièrement servi en HTTPS le rend inaccessible. Activez-le une fois HTTPS en place :
+
+```objc
+shield.hstsMaxAge = 31536000;         // un an, en secondes
+shield.hstsIncludeSubDomains = YES;   // facultatif
+shield.hstsPreload = YES;             // facultatif, pour la liste de préchargement des navigateurs
+```
+
+Cela envoie `Strict-Transport-Security: max-age=31536000; includeSubDomains; preload`. Kamo tourne généralement derrière un reverse proxy qui termine le TLS (voir [Déploiement](/fr/docs/deployment)) ; c’est tout de même à vous d’envoyer cet en-tête.
+
+### Content Security Policy
+
+Une Content Security Policy restreint les origines depuis lesquelles scripts, styles et autres ressources peuvent être chargés, ce qui limite les dégâts d’une faille XSS. Elle est désactivée par défaut, car une bonne politique dépend de vos pages :
+
+```objc
+shield.contentSecurityPolicy = @"default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'self'";
+```
+
+Pour essayer une politique sans rien casser, envoyez-la en mode rapport seul : les navigateurs signalent les violations dans la console mais chargent tout.
+
+```objc
+shield.contentSecurityPolicyReportOnly = YES;   // envoie Content-Security-Policy-Report-Only
+```
+
+<Callout type="tip">
+`TailwindCDN()` charge un script depuis `cdn.jsdelivr.net` et injecte des styles à l’exécution : une politique stricte le bloque. En production, utilisez la feuille de style compilée par la [CLI Tailwind](/fr/docs/tailwind#in-production-the-standalone-cli), et laissez la CSP désactivée ou assouplie en développement.
+</Callout>

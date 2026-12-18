@@ -1,0 +1,621 @@
+---
+title: Modèles
+description: Associez les tables de la base de données à des classes Objective-C, puis utilisez-les pour trouver, créer, modifier, supprimer et sérialiser des enregistrements.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Les modèles forment la couche Active Record de Kamo. Chaque modèle est une sous-classe de `KamoModel` liée à une table, et chaque instance correspond à une ligne. Vous déclarez les colonnes comme de simples `@property` ; Kamo les lit à l’exécution : pas de fichier de mapping, pas d’étape de génération de code.
+
+```objc
+Post *post = [Post find:@1];
+post.title = @"A better title";
+[post save:&error];
+```
+
+Les modèles reposent sur le [query builder](/fr/docs/query-builder), qui sert à les retrouver, et ils se sérialisent eux-mêmes en JSON : un handler peut donc les renvoyer directement. Avant d’utiliser des modèles, créez les tables avec les [migrations](/fr/docs/migrations).
+
+## Générer des modèles
+
+`make:model` crée l’en-tête et l’implémentation dans `app/Models/`. Avec `-m`, il crée aussi la migration de la table :
+
+```sh
+kamo make:model Post -m
+```
+
+```text
+  DONE:    create app/Models/Post.h
+  DONE:    create app/Models/Post.m
+  DONE:    create database/migrations/Migration_20261218221010_CreatePosts.m
+```
+
+D’autres options créent les fichiers qui accompagnent généralement un modèle : `-c` un contrôleur, `-r` un contrôleur de ressource, `-s` un seeder, et `-a` (`--all`) la migration, le seeder et un contrôleur de ressource d’un coup. Voir [make:model](/fr/docs/cli#makemodel).
+
+Le nom est mis au singulier : `posts`, `post` et `Post` donnent tous `Post`. Les fichiers générés :
+
+```objc title="app/Models/Post.h"
+#import <Kamo/Kamo.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+/// Chaque propriété en lecture-écriture est une colonne : `userId` correspond à `user_id`.
+@interface Post : KamoModel
+@property (nonatomic, strong, nullable) NSNumber *id;
+@property (nonatomic, strong, nullable) NSDate *createdAt;
+@property (nonatomic, strong, nullable) NSDate *updatedAt;
+@end
+
+NS_ASSUME_NONNULL_END
+```
+
+```objc title="app/Models/Post.m"
+#import "Post.h"
+
+@implementation Post
+
++ (NSString *)tableName {
+    return @"posts";
+}
+
+@end
+```
+
+## Définir des modèles
+
+### Les propriétés sont des colonnes
+
+Chaque `@property` en lecture-écriture d’un modèle est une colonne. Le nom de la propriété, en camelCase, correspond au nom de colonne en snake_case : `userId` donne `user_id`, `publishedAt` donne `published_at`, `isAdmin` donne `is_admin`.
+
+Voici le modèle `Post` d’un blog, qui correspond à la table `posts` de la page [Migrations](/fr/docs/migrations#migration-structure) :
+
+```objc title="app/Models/Post.h"
+#import <Kamo/Kamo.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+@class User, Reply;
+
+@interface Post : KamoModel
+@property (nonatomic, strong, nullable) NSNumber *id;
+@property (nonatomic, strong, nullable) NSNumber *userId;      // user_id
+@property (nonatomic, copy, nullable) NSString *title;
+@property (nonatomic, copy, nullable) NSString *body;
+@property (nonatomic) BOOL published;
+@property (nonatomic, strong, nullable) NSDate *createdAt;     // défini à l’insertion
+@property (nonatomic, strong, nullable) NSDate *updatedAt;     // défini à chaque écriture
+
+- (KamoQuery<User *> *)author;
+- (KamoQuery<Reply *> *)replies;
+@end
+
+NS_ASSUME_NONNULL_END
+```
+
+Le modèle n’a pas besoin de déclarer toutes les colonnes de la table. Les colonnes sans propriété sont quand même chargées et conservées comme [valeurs supplémentaires](#extra-columns), mais elles ne sont jamais écrites.
+
+Les propriétés déclarées par les superclasses comptent aussi, ce qui permet à plusieurs modèles de partager des colonnes via une classe de base commune :
+
+```objc
+@interface AppModel : KamoModel
+@property (nonatomic, strong, nullable) NSNumber *id;
+@property (nonatomic, strong, nullable) NSDate *createdAt;
+@property (nonatomic, strong, nullable) NSDate *updatedAt;
+@end
+
+@interface Tag : AppModel
+@property (nonatomic, copy, nullable) NSString *name;
+@end
+```
+
+Ne surchargez pas `+tableName` dans une telle classe de base : les sous-classes en hériteraient et partageraient toutes la même table.
+
+### Types de propriétés pris en charge
+
+| Type de propriété | Stocké comme | Relu |
+|---|---|---|
+| `NSString *` | `TEXT` | Les nombres et les blobs sont convertis en chaînes. |
+| `NSNumber *` | `INTEGER` ou `REAL` | Les chaînes numériques sont analysées. |
+| `NSInteger`, `int`, `long`, `NSUInteger` et les autres entiers C | `INTEGER` | |
+| `double`, `float`, `CGFloat` | `REAL` | |
+| `BOOL` (et les autres types `char`) | `INTEGER` `0` ou `1` | `"1"`, `"true"`, `"yes"`, `"on"`, `"y"`, `"t"` valent `YES`. |
+| `NSDate *` | Texte ISO-8601 en UTC : `2026-12-18T12:00:00.000Z` | Analyse aussi le format SQLite `2026-12-18 12:00:00`, les dates seules et les timestamps Unix. |
+| `NSData *` | `BLOB` | |
+| `NSDictionary *`, `NSArray *` | Texte JSON | Analysé ; `nil` si le JSON est invalide ou de l’autre type. |
+| `id` | Tel quel, selon les [règles de liaison](/fr/docs/database#binding-values) | La valeur SQLite brute. |
+
+Les valeurs qui ne peuvent pas être converties deviennent `nil` (ou `0` pour les nombres C) au lieu de lever une exception : une valeur incorrecte dans la base ne fait jamais planter une page.
+
+Les propriétés de tout autre type (`NSURL *`, `NSSet *`, une struct, un block, un autre modèle) ne sont pas des colonnes et sont ignorées sans avertissement. Il en va de même des propriétés `readonly`, qui sont donc l’endroit tout trouvé pour les valeurs calculées :
+
+```objc title="app/Models/Post.h"
+@interface Post : KamoModel
+@property (nonatomic, copy, nullable) NSString *body;
+@property (nonatomic, readonly) NSString *excerpt;   // pas une colonne
+@end
+```
+
+Pour garder une propriété en lecture-écriture hors de la base, listez-la dans `+ignoredProperties` :
+
+```objc title="app/Models/Post.m"
++ (NSArray<NSString *> *)ignoredProperties {
+    return @[@"draftNotes"];
+}
+```
+
+Les propriétés de `NSObject` `hash`, `superclass`, `description` et `debugDescription` ne sont jamais des colonnes : un modèle ne peut donc pas avoir de propriété `description` associée à une colonne `description`. Donnez un autre nom à la colonne (`summary`), ou lisez-la avec `[post attribute:@"description"]`.
+
+### Nombres C et valeurs par défaut de la base
+
+<Callout type="warning">Une propriété de type C (`NSInteger`, `BOOL`, `double`) a toujours une valeur : elle est donc toujours écrite. Un nouveau modèle insère `0` ou `NO` même si vous ne l’avez jamais définie, et le `DEFAULT` de la colonne ne s’applique jamais. Déclarez la propriété en `NSNumber *` si vous voulez que la valeur par défaut de la base l’emporte.</Callout>
+
+Une propriété `NSNumber *` laissée à `nil` ne fait tout simplement pas partie de l’`INSERT` : la valeur par défaut de la colonne s’applique, et le modèle recharge la ligne après l’insertion pour que vous la voyiez.
+
+La contrepartie se voit dans la sortie JSON : une propriété `BOOL` se sérialise en `true` ou `false`, alors qu’un `NSNumber *` contenant une colonne booléenne se sérialise en `1` ou `0`.
+
+### Noms de tables
+
+Par défaut, le nom de la table est le nom de la classe en snake_case, au pluriel :
+
+| Classe | Table |
+|---|---|
+| `Post` | `posts` |
+| `BlogPost` | `blog_posts` |
+| `Category` | `categories` |
+| `Address` | `addresses` |
+| `Person` | `people` |
+
+Surchargez `+tableName` quand la table porte un autre nom. Les modèles générés le font toujours, pour que le nom soit visible dans le fichier :
+
+```objc
++ (NSString *)tableName {
+    return @"blog_articles";
+}
+```
+
+### Clés primaires
+
+La clé primaire est `id` par défaut. Quand une clé entière vaut `nil` à l’insertion, SQLite attribue l’id suivant et le modèle le récupère.
+
+D’autres clés fonctionnent aussi. Surchargez `+primaryKey`, et définissez vous-même la clé avant d’enregistrer :
+
+```objc
+@interface Country : KamoModel
+@property (nonatomic, copy, nullable) NSString *code;
+@property (nonatomic, copy, nullable) NSString *name;
+@end
+
+@implementation Country
++ (NSString *)primaryKey { return @"code"; }
+@end
+```
+
+```objc
+Country *france = [Country new];
+france.code = @"FR";
+france.name = @"France";
+[france save:&error];
+
+Country *found = [Country find:@"FR"];
+```
+
+Les clés primaires composites ne sont pas prises en charge par les modèles. Une table qui en a une (une table pivot, par exemple) reste utilisable via le [query builder](/fr/docs/query-builder).
+
+### Base de données
+
+Les modèles utilisent la base de données par défaut. Surchargez `+database` pour lire et écrire dans une autre ; voir [utiliser plusieurs bases de données](/fr/docs/database#using-several-databases).
+
+## Récupérer des modèles
+
+### Trouver par clé primaire
+
+`find:` renvoie le modèle qui a cette clé primaire, ou `nil`. `findOrFail:` interrompt plutôt la requête avec une 404, ce que veut généralement un contrôleur :
+
+```objc
+Post *post = [Post find:@1];
+```
+
+```objc title="app/Controllers/PostsController.m"
+- (id)show:(KamoContext *)ctx {
+    Post *post = [Post findOrFail:[ctx param:@"id"]];
+    return [ctx view:@"posts/show" with:@{@"post": post}];
+}
+```
+
+Pour les clés entières, les deux acceptent une chaîne, comme un paramètre de route. Seul un entier exact correspond : `"12"` trouve le post 12, alors que `"12abc"`, `"1.5"` ou `"1 OR 1=1"` ne trouvent rien.
+
+### Trouver par une autre colonne
+
+`findBy:value:` renvoie le premier modèle dont la colonne est égale à la valeur ; `findByOrFail:value:` interrompt la requête avec une 404 s’il n’y en a aucun. La colonne peut être donnée sous forme de nom de propriété :
+
+```objc
+User *user = [User findBy:@"email" value:@"ada@example.com"];
+User *admin = [User findBy:@"isAdmin" value:@YES];
+Post *post = [Post findByOrFail:@"slug" value:[ctx param:@"slug"]];
+```
+
+### Récupérer plusieurs modèles
+
+`all` renvoie toutes les lignes de la table. Pour être plus sélectif, commencez une [requête](/fr/docs/query-builder) avec `query` ; ses résultats sont des instances du modèle :
+
+```objc
+NSArray<Post *> *everything = [Post all];
+
+NSArray<Post *> *latest = [[[[[Post query] where:@"published" equals:@YES]
+                             orderByDesc:@"created_at"]
+                            limit:10]
+                           all];
+
+KamoPaginator<Post *> *page = [[[Post query] orderByDesc:@"id"] paginate:1 perPage:20];
+```
+
+### Requêtes réutilisables
+
+Kamo n’a pas de syntaxe spéciale pour les scopes de requête : des méthodes de classe qui renvoient une requête font l’affaire. Déclarez-en une dans l’en-tête :
+
+```objc title="app/Models/Post.h"
++ (KamoQuery<Post *> *)published;
+```
+
+```objc title="app/Models/Post.m"
++ (KamoQuery<Post *> *)published {
+    return [[[self query] where:@"published" equals:@YES] orderByDesc:@"created_at"];
+}
+```
+
+```objc
+NSArray<Post *> *posts = [[[Post published] limit:5] all];
+NSInteger count = [[Post published] count];
+```
+
+### Colonnes supplémentaires
+
+Les colonnes sans propriété, qu’elles existent dans la table ou qu’elles proviennent d’une jointure ou d’un `select` calculé, sont conservées sur l’instance. `attribute:` lit n’importe quelle colonne ou valeur supplémentaire par son nom, et `extras` renvoie toutes les valeurs supplémentaires :
+
+```objc
+Post *post = [[[[Post query] select:@[@"posts.*", @"users.name as author_name"]]
+                join:@"users" on:@"users.id" equals:@"posts.user_id"]
+               first];
+
+NSString *author = [post attribute:@"author_name"];
+NSDictionary *extras = post.extras;   // @{@"author_name": @"Ada"}
+```
+
+Les valeurs supplémentaires sont en lecture seule : elles ne sont jamais enregistrées et n’apparaissent pas dans la sortie JSON.
+
+## Insérer et modifier des modèles
+
+### Créer un modèle
+
+`create:error:` construit un modèle à partir d’un dictionnaire, l’enregistre et le renvoie, ou renvoie `nil` et renseigne l’erreur :
+
+```objc
+NSError *error = nil;
+User *user = [User create:@{@"name": @"Ada", @"email": @"ada@example.com", @"password": @"secret123"}
+                    error:&error];
+if (!user) {
+    NSLog(@"could not create the user: %@", error.localizedDescription);
+}
+```
+
+Le dictionnaire passe par l’[assignation de masse](#mass-assignment) : seules les clés autorisées sont utilisées.
+
+Vous pouvez aussi créer une instance, définir ses propriétés et l’enregistrer :
+
+```objc
+Post *post = [Post new];
+post.title = @"Hello";
+post.body = @"First post";
+post.userId = user.id;
+if (![post save:&error]) {
+    KamoAbort(500, error.localizedDescription);
+}
+NSLog(@"saved as #%@", post.id);
+```
+
+Après une insertion, le modèle recharge sa ligne : l’id généré, les valeurs par défaut de la base et tout ce qu’un trigger a modifié sont visibles immédiatement.
+
+### Modifier un modèle
+
+Changez des propriétés et rappelez `save:`. Seules les colonnes modifiées sont écrites :
+
+```objc
+Post *post = [Post findOrFail:[ctx param:@"id"]];
+post.title = @"An updated title";
+[post save:&error];
+```
+
+Quand rien n’a changé, `save:` n’écrit rien et renvoie `YES`.
+
+`save:` renvoie `NO` avec une erreur `KamoDatabaseErrorNotFound` si la ligne a été supprimée entre-temps. Les autres échecs, comme une contrainte d’unicité, renvoient l’erreur de SQLite ; `(error.code & 0xff) == 19` identifie une violation de contrainte.
+
+Pour modifier de nombreuses lignes en une seule instruction, utilisez le query builder ; il ignore les hooks et les timestamps :
+
+```objc
+[[[Post query] where:@"user_id" equals:@3] update:@{@"published": @NO}];
+```
+
+### Recharger un modèle
+
+`refresh:` recharge toutes les colonnes depuis la base, en abandonnant les modifications non enregistrées :
+
+```objc
+[post refresh:&error];
+```
+
+## Assignation de masse
+
+Copier tout un dictionnaire de saisies de la requête sur un modèle est pratique, et dangereux : un utilisateur qui ajoute `is_admin=1` à un formulaire d’inscription ne doit pas devenir administrateur. `+fillable` liste les propriétés qui peuvent être assignées de cette façon :
+
+```objc title="app/Models/User.m"
++ (NSArray<NSString *> *)fillable {
+    return @[@"name", @"email", @"password"];
+}
+```
+
+`fill:` assigne les clés autorisées d’un dictionnaire et ignore les autres. `initWithAttributes:` et `create:error:` s’en servent :
+
+```objc
+- (id)update:(KamoContext *)ctx {
+    Post *post = [Post findOrFail:[ctx param:@"id"]];
+    [post fill:[ctx validate:[PostValidator schema]]];
+    NSError *error = nil;
+    if (![post save:&error]) KamoAbort(500, error.localizedDescription);
+    return post;
+}
+```
+
+- Les clés peuvent être des noms de propriétés (`isAdmin`) ou des noms de colonnes (`is_admin`), tout comme les entrées de `+fillable`.
+- Les clés inconnues sont ignorées.
+- Les valeurs sont converties dans le type de la propriété, car les saisies de formulaire sont toujours du texte : `"12"` devient `12`, `"on"` ou `"true"` devient `YES`, une chaîne ISO-8601 devient une `NSDate`, une chaîne JSON devient un `NSDictionary`. Une valeur impossible à convertir (ou `NSNull`) met la propriété à `nil`, ou à `0` pour les nombres C.
+
+Les propriétés absentes de `+fillable` se définissent dans le code, après le remplissage. C’est ainsi que le blog rattache un post à l’utilisateur connecté :
+
+```objc
+Post *post = [[Post alloc] initWithAttributes:[ctx validate:[PostValidator schema]]];
+post.userId = ((User *)ctx.auth.user).id;
+[post save:&error];
+```
+
+<Callout type="warning">Quand un modèle ne surcharge pas `+fillable`, toutes les colonnes sont assignables, sauf la clé primaire, `created_at` et `updated_at`. C’est pratique dans les seeders et les tests, mais tout modèle que vous remplissez à partir des saisies d’une requête devrait déclarer `+fillable`. [Valider](/fr/docs/validation) d’abord les saisies, pour que seules des clés connues atteignent le modèle, constitue une bonne seconde ligne de défense.</Callout>
+
+## Supprimer des modèles
+
+`delete:` supprime la ligne du modèle :
+
+```objc
+Post *post = [Post findOrFail:[ctx param:@"id"]];
+if (![post delete:&error]) KamoAbort(500, error.localizedDescription);
+```
+
+Ensuite, `isDeleted` vaut `YES`, `isPersisted` vaut `NO`, et `save:` refuse de s’exécuter sur l’instance. Supprimer un modèle qui n’a jamais été enregistré échoue avec `KamoDatabaseErrorNotFound`.
+
+Pour supprimer de nombreuses lignes d’un coup, utilisez le query builder, qui ignore les hooks :
+
+```objc
+[[[Post query] where:@"published" equals:@NO] delete];
+```
+
+Les lignes d’autres tables qui référencent la ligne supprimée suivent l’action `onDelete:` de leur clé étrangère ; voir [Relations](/fr/docs/relationships#foreign-keys-and-cascades). Kamo n’a pas de suppression logique (*soft delete*) ; si vous en avez besoin, ajoutez une colonne `deleted_at` nullable et filtrez dessus avec `whereNull:`.
+
+## Suivi des modifications
+
+Un modèle se souvient des valeurs avec lesquelles il a été chargé ou enregistré pour la dernière fois : il sait donc ce que vous avez modifié.
+
+```objc
+Post *post = [Post find:@1];
+post.isDirty;                // NO
+
+post.title = @"New title";
+post.isDirty;                // YES
+[post isDirty:@"title"];     // YES (nom de propriété ou de colonne)
+[post isDirty:@"body"];      // NO
+post.dirtyAttributes;        // @{@"title": @"New title"}, indexé par colonne
+
+[post save:&error];
+post.isDirty;                // NO
+```
+
+| Propriété ou méthode | Valeur |
+|---|---|
+| `isPersisted` | `YES` dès que le modèle a été chargé depuis la base ou écrit dans celle-ci. |
+| `isDeleted` | `YES` après `delete:`. |
+| `isDirty` | `YES` quand une colonne diffère de la dernière valeur chargée ou enregistrée. Un nouveau modèle dont au moins une valeur est définie est modifié. |
+| `isDirty:` | La même chose, pour une colonne. |
+| `dirtyAttributes` | Les colonnes modifiées, du nom de colonne vers la valeur actuelle (`NSNull` pour `nil`). |
+| `attributes` | Toutes les colonnes, du nom de colonne vers la valeur actuelle. |
+| `primaryKeyValue` | La valeur de la clé primaire. |
+
+C’est le suivi des modifications qui permet à un hook de réagir à un changement précis, comme hacher un mot de passe uniquement quand il vient d’être défini.
+
+## Timestamps
+
+Quand un modèle déclare des propriétés `NSDate *` nommées `createdAt` et `updatedAt`, Kamo les tient à jour :
+
+- `createdAt` est défini à l’insertion de la ligne, sauf si vous l’avez défini vous-même.
+- `updatedAt` est défini à l’insertion et à chaque enregistrement qui écrit quelque chose, sauf si vous l’avez modifié vous-même.
+
+La méthode de colonne `timestamps` du [schema builder](/fr/docs/migrations#column-types) crée les deux colonnes, nullables. Si le modèle omet l’une des propriétés, la colonne correspondante n’est simplement pas gérée.
+
+Les dates sont stockées en texte ISO-8601 en UTC avec les millisecondes, ce qui se trie correctement : `orderByDesc:@"created_at"` fonctionne comme prévu.
+
+## Hooks
+
+Les hooks sont des méthodes qu’un modèle appelle autour de ses écritures. Surchargez celles dont vous avez besoin ; les implémentations par défaut ne font rien, inutile donc d’appeler `super` :
+
+| Hook | S’exécute |
+|---|---|
+| `beforeSave` | Au début de chaque appel à `save:`, avant une insertion ou une mise à jour. |
+| `beforeCreate` / `afterCreate` | Autour de l’`INSERT` d’un nouveau modèle. |
+| `beforeUpdate` / `afterUpdate` | Autour de l’`UPDATE` d’un modèle modifié. |
+| `afterSave` | Après une insertion ou une mise à jour réussie. |
+| `beforeDelete` / `afterDelete` | Autour de `delete:`. |
+
+Pour un enregistrement, l’ordre est `beforeSave`, puis `beforeCreate` ou `beforeUpdate`, l’écriture, `afterCreate` ou `afterUpdate`, et enfin `afterSave`. Les hooks « after » ne s’exécutent que si l’écriture a réussi.
+
+`beforeSave` s’exécute même quand le modèle s’avère inchangé, et il peut modifier des propriétés : tout ce qu’il définit fait partie de l’écriture. C’est donc le bon endroit pour dériver des valeurs, comme le fait le modèle `User` généré par `kamo new`, qui hache les mots de passe en clair :
+
+```objc title="app/Models/User.m"
+- (void)beforeSave {
+    if ([self isDirty:@"password"] && self.password && ![self.password hasPrefix:@"$pbkdf2"]) {
+        self.password = [[KamoHash sharedHasher] hash:self.password];
+    }
+}
+```
+
+ou pour le slug d’un post (avec une propriété et une colonne `slug`) :
+
+```objc title="app/Models/Post.m"
+- (void)beforeSave {
+    if ([self isDirty:@"title"]) {
+        self.slug = [[self.title lowercaseString] stringByReplacingOccurrencesOfString:@" " withString:@"-"];
+    }
+}
+```
+
+Pour empêcher une écriture depuis un hook « before », levez une exception. Elle se propage hors de `save:` (ou de `delete:`) au lieu d’être transformée en `NSError` ; dans un handler, utilisez donc `KamoAbort` avec le statut voulu :
+
+```objc title="app/Models/User.m"
+- (void)beforeDelete {
+    if (self.isAdmin) KamoAbort(403, @"Administrators cannot be deleted");
+}
+```
+
+<Callout type="note">Les hooks ne s’exécutent que pour les instances de modèle. `insert:`, `update:` et `delete` sur une requête, ainsi que les lignes supprimées par une cascade de clé étrangère, les contournent.</Callout>
+
+## Sérialiser des modèles en JSON
+
+Les modèles adoptent `KamoJSONRepresentable` : un handler peut donc renvoyer comme réponse un modèle, un tableau de modèles ou un [paginator](/fr/docs/query-builder#paginating-an-api). Kamo envoie du JSON, ou une property list quand l’en-tête `Accept` de la requête en demande une (les property lists n’ont pas de null : les valeurs `nil` y sont omises) :
+
+```objc
+[router get:@"/api/posts/:id" handler:^id(KamoContext *ctx) {
+    Post *post = [Post findOrFail:[ctx param:@"id"]];
+    [post load:@"author"];
+    return post;
+}];
+```
+
+```json
+{
+  "id": 1,
+  "user_id": 1,
+  "title": "Hello, Kamo",
+  "body": "This blog is a Kamo application.",
+  "published": true,
+  "created_at": "2026-12-18T12:00:00.000Z",
+  "updated_at": "2026-12-18T12:00:00.000Z",
+  "author": { "id": 1, "name": "Demo", "created_at": "2026-12-18T12:00:00.000Z", "updated_at": "2026-12-18T12:00:00.000Z" }
+}
+```
+
+`JSONRepresentation` construit ce dictionnaire :
+
+- Les clés sont les noms de colonnes (snake_case).
+- `nil` devient `null`, `NSDate` une chaîne ISO-8601, `NSData` une chaîne base64, et les propriétés `BOOL` `true` ou `false`.
+- Les propriétés `NSDictionary` et `NSArray` sont incluses telles quelles.
+- Les [relations préchargées](/fr/docs/relationships#relationships-in-json) sont incluses, sous le nom de la relation en snake_case.
+- Les valeurs supplémentaires issues de jointures ou de `selectRaw:` ne sont pas incluses.
+
+### Masquer des attributs
+
+`+hidden` liste les propriétés (ou colonnes, ou noms de relations) exclues du JSON, comme les hachages de mots de passe et les coordonnées privées :
+
+```objc title="app/Models/User.m"
++ (NSArray<NSString *> *)hidden {
+    return @[@"email", @"password"];
+}
+```
+
+### Ajouter des valeurs
+
+Surchargez `JSONRepresentation` pour ajouter ou renommer des clés. Partez du dictionnaire de `super` :
+
+```objc title="app/Models/Post.m"
+- (id)JSONRepresentation {
+    NSMutableDictionary *json = [[super JSONRepresentation] mutableCopy];
+    json[@"url"] = [NSString stringWithFormat:@"/posts/%@", self.id];
+    json[@"excerpt"] = self.body.length > 140 ? [self.body substringToIndex:140] : self.body;
+    return json;
+}
+```
+
+## Utiliser les modèles dans les templates
+
+Passez les modèles à une [vue](/fr/docs/views) comme n’importe quelle autre valeur. Les templates lisent les propriétés par key-value coding, avec les noms de propriétés :
+
+```kamo
+<h1>{{ post.title }}</h1>
+<p>Published {{ date(post.createdAt, 'MMM d, yyyy') }}</p>
+@if(post.published)
+  <span class="badge">Live</span>
+@end
+```
+
+Les colonnes supplémentaires issues de jointures sont accessibles par leur nom (`{{ post.author_name }}`). Les propriétés `readonly` sont un moyen propre de fournir des valeurs calculées aux templates sans en faire des colonnes ; pour les modèles liés, voir [les relations dans les templates](/fr/docs/relationships#relationships-in-templates).
+
+## Modèles et authentification
+
+KamoORM ne dépend pas du module d’authentification : c’est donc le modèle utilisateur qui adopte lui-même `KamoAuthenticatable`. Le modèle `User` généré par `kamo new` le fait, hache les mots de passe dans `beforeSave` et les masque dans le JSON :
+
+```objc title="app/Models/User.h"
+#import <Kamo/Kamo.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface User : KamoModel <KamoAuthenticatable>
+@property (nonatomic, strong, nullable) NSNumber *id;
+@property (nonatomic, copy, nullable) NSString *email;
+/// Toujours stocké haché : -beforeSave hache un mot de passe en clair.
+@property (nonatomic, copy, nullable) NSString *password;
+@property (nonatomic, strong, nullable) NSDate *createdAt;
+@property (nonatomic, strong, nullable) NSDate *updatedAt;
+@end
+
+NS_ASSUME_NONNULL_END
+```
+
+```objc title="app/Models/User.m"
+#import "User.h"
+
+@implementation User
+
++ (NSArray<NSString *> *)fillable {
+    return @[@"email", @"password"];
+}
+
++ (NSArray<NSString *> *)hidden {
+    return @[@"password"];
+}
+
+- (void)beforeSave {
+    if ([self isDirty:@"password"] && self.password && ![self.password hasPrefix:@"$pbkdf2"]) {
+        self.password = [[KamoHash sharedHasher] hash:self.password];
+    }
+}
+
+#pragma mark KamoAuthenticatable
+
+- (id)identifier {
+    return self.id;
+}
+
+- (NSString *)passwordHash {
+    return self.password ?: @"";
+}
+
+@end
+```
+
+Le middleware d’authentification trouve les utilisateurs via un provider. `KamoBlockUserProvider` le relie aux méthodes de recherche du modèle dans `start/kernel.m` :
+
+```objc title="start/kernel.m"
+KamoBlockUserProvider *users = [KamoBlockUserProvider
+    providerWithFindById:^id(id identifier) { return [User find:identifier]; }
+               findByUID:^id(NSString *email) { return [User findBy:@"email" value:email.lowercaseString]; }];
+[app use:[KamoAuthMiddleware middlewareWithProvider:users]];
+```
+
+`find:` accepte l’identifiant stocké dans la session, qu’il revienne sous forme de nombre ou de chaîne. Les jetons d’API peuvent eux aussi être stockés avec un modèle ; voir [Authentification](/fr/docs/authentication).
+
+## Sécurité des threads
+
+Les instances de modèle ne sont pas thread-safe. Chargez-les dans la requête qui les utilise, ne les partagez pas entre threads et ne les gardez pas dans des variables globales ; la [base de données](/fr/docs/database#concurrency-and-thread-safety) sous-jacente, elle, est partagée sans risque.

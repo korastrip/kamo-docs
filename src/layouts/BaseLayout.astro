@@ -1,6 +1,7 @@
 ---
 import '../styles/global.css';
 import Search from '../components/Search.astro';
+import { cleanPath, langFromUrl, switchPath, useTranslations, languages, type Lang } from '../i18n';
 
 interface Props {
   title: string;
@@ -8,25 +9,34 @@ interface Props {
   defaultTheme?: 'light' | 'dark' | 'system';
 }
 
+const lang = langFromUrl(Astro.url);
+const t = useTranslations(lang);
 const {
   title,
-  description = 'Kamo is a small, batteries-included web framework for Objective-C. Routing, controllers, views, a SQLite ORM, sessions, auth and validation, on macOS and Linux.',
+  description = t('meta.description'),
   defaultTheme = 'system',
 } = Astro.props;
-const canonical = new URL(Astro.url.pathname, Astro.site);
+const alternates = (Object.keys(languages) as Lang[]).map((code) => ({
+  code,
+  href: new URL(switchPath(Astro.url, code), Astro.site),
+}));
+const canonical = new URL(cleanPath(Astro.url), Astro.site);
 ---
 <!doctype html>
-<html lang="en">
+<html lang={lang}>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />
+    {alternates.map((a) => <link rel="alternate" hreflang={a.code} href={a.href} />)}
+    <link rel="alternate" hreflang="x-default" href={alternates[0].href} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content={lang === 'fr' ? 'fr_FR' : 'en_US'} />
     <meta property="og:image" content={new URL('/og.png', Astro.site)} />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#6d28d9" />
@@ -40,6 +50,9 @@ const canonical = new URL(Astro.url.pathname, Astro.site);
   <body class="min-h-screen bg-paper text-ink">
     <slot />
     <Search />
+    <script is:inline define:vars={{ copyLabel: t('search.copy'), copiedLabel: t('search.copied') }}>
+      window.__kamoCopy = { copy: copyLabel, copied: copiedLabel };
+    </script>
     <script>
       // Copy buttons on every titled code block.
       document.querySelectorAll<HTMLElement>('.code-figure').forEach((figure) => {
@@ -49,11 +62,12 @@ const canonical = new URL(Astro.url.pathname, Astro.site);
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'copy-button';
-        button.textContent = 'Copy';
+        const labels = (window as unknown as { __kamoCopy?: { copy: string; copied: string } }).__kamoCopy ?? { copy: 'Copy', copied: 'Copied' };
+        button.textContent = labels.copy;
         button.addEventListener('click', async () => {
           await navigator.clipboard.writeText(code.innerText);
-          button.textContent = 'Copied';
-          setTimeout(() => (button.textContent = 'Copy'), 1500);
+          button.textContent = labels.copied;
+          setTimeout(() => (button.textContent = labels.copy), 1500);
         });
         caption.append(button);
       });

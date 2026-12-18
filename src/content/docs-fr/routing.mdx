@@ -1,0 +1,416 @@
+---
+title: Routage
+description: Associez des URL à des blocks handlers et à des actions de contrôleur, avec paramètres, noms, groupes et ressources.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Chaque requête qui atteint votre application passe par le routeur. Le routeur examine la méthode HTTP et le chemin, choisit la route qui correspond le mieux et transmet la requête à son handler : soit un block Objective-C, soit une action de contrôleur comme `PostsController#show`.
+
+Les routes se trouvent dans `start/routes.m`. Une nouvelle application y définit une fonction, `KamoRegisterRoutes`, que `main.m` appelle une fois au démarrage avec `app.router` :
+
+```objc title="start/routes.m"
+#import <Kamo/Kamo.h>
+
+void KamoRegisterRoutes(KamoRouter *router) {
+    [[router get:@"/" action:@"HomeController#index"] as:@"home"];
+
+    [router get:@"/health" handler:^id(KamoContext *ctx) {
+        return @{@"status": @"ok"};
+    }];
+}
+```
+
+<Callout type="note">Enregistrez toutes les routes au démarrage, avant que le serveur ne se lance. La recherche de route est thread-safe et s’exécute en parallèle une fois l’application en service, mais ajouter des routes pendant que des requêtes sont en cours n’est pas pris en charge.</Callout>
+
+## Routes de base
+
+### Handlers sous forme de block
+
+La façon la plus rapide de répondre à une URL est un block. Il reçoit un `KamoContext` (la requête, la réponse, les paramètres de la route et quelques helpers) et renvoie la valeur à envoyer :
+
+```objc
+[router get:@"/greeting" handler:^id(KamoContext *ctx) {
+    return @"Hello, world";
+}];
+```
+
+La valeur renvoyée devient la réponse. Une chaîne qui commence par `<` est envoyée en HTML, toute autre chaîne en texte brut, les dictionnaires et les tableaux en JSON, et une vue rendue en HTML. Renvoyer `nil` conserve ce que le handler a déjà écrit dans `ctx.response`, ou envoie `204 No Content` s’il n’a rien écrit. L’ensemble des règles figure sur la page [Réponses](/fr/docs/responses).
+
+### Routes vers un contrôleur
+
+Les blocks handlers conviennent aux petits endpoints. Pour tout ce qui est plus conséquent, faites pointer la route vers une action de contrôleur avec une chaîne `"Class#method"` :
+
+```objc
+[router get:@"/posts" action:@"PostsController#index"];
+[router post:@"/posts" action:@"PostsController#store"];
+```
+
+La classe est recherchée par son nom au moment de la requête, et la méthode est appelée sous la forme `- (id)index:(KamoContext *)ctx` sur une nouvelle instance du contrôleur. Si la classe ou la méthode n’existe pas, la requête échoue avec une 500 dont le message (affiché en mode debug) indique ce qui manque. Les détails sont dans [Contrôleurs](/fr/docs/controllers).
+
+Une chaîne d’action mal formée (sans `#`, ou avec un côté vide) lève `NSInvalidArgumentException` immédiatement, dès le démarrage.
+
+### Méthodes disponibles
+
+Le routeur a une méthode par verbe HTTP, chacune en version block et en version contrôleur :
+
+```objc
+[router get:@"/posts" handler:handler];
+[router post:@"/posts" handler:handler];
+[router put:@"/posts/:id" handler:handler];
+[router patch:@"/posts/:id" handler:handler];
+[router delete:@"/posts/:id" handler:handler];
+
+[router get:@"/posts" action:@"PostsController#index"];
+[router post:@"/posts" action:@"PostsController#store"];
+[router put:@"/posts/:id" action:@"PostsController#update"];
+[router patch:@"/posts/:id" action:@"PostsController#update"];
+[router delete:@"/posts/:id" action:@"PostsController#destroy"];
+```
+
+Pour accepter plusieurs méthodes sur une même route, listez-les avec `route:methods:`. Les noms de méthodes ne sont pas sensibles à la casse :
+
+```objc
+[router route:@"/search" methods:@[@"GET", @"POST"] handler:^id(KamoContext *ctx) {
+    return @{@"query": [ctx.request input:@"q" default:@""]};
+}];
+
+[router route:@"/posts/:id/publish" methods:@[@"POST", @"PUT"] action:@"PostsController#publish"];
+```
+
+`any:handler:` enregistre un block pour `GET`, `POST`, `PUT`, `PATCH`, `DELETE` et `OPTIONS`, ce qui est pratique pour les webhooks :
+
+```objc
+[router any:@"/webhooks/stripe" handler:^id(KamoContext *ctx) {
+    KamoLogInfo(@"%@ webhook received", ctx.request.method);
+    return nil;
+}];
+```
+
+<Callout type="note">Il n’existe pas de raccourci `any:action:` ni `options:`. Pour une route de contrôleur sur toutes les méthodes, ou une route `OPTIONS`, utilisez `route:methods:action:`.</Callout>
+
+### Formulaires et PUT, PATCH, DELETE
+
+Les formulaires HTML ne peuvent envoyer que des `GET` et des `POST`. Pour atteindre une route `PUT`, `PATCH` ou `DELETE` depuis un formulaire, envoyez un `POST` avec un champ caché `_method`. Le `KamoMethodSpoofingMiddleware`, que les nouvelles applications enregistrent dans `start/kernel.m`, réécrit la méthode de la requête avant le routage :
+
+```kamo
+<form method="POST" action="{{ route('posts.destroy', { id: post.id }) }}">
+  {{ csrfField }}
+  <input type="hidden" name="_method" value="DELETE">
+  <button>Delete</button>
+</form>
+```
+
+Son fonctionnement est expliqué dans [Middlewares](/fr/docs/middleware#method-spoofing).
+
+## Paramètres de route
+
+### Paramètres obligatoires
+
+Un segment qui commence par `:` capture cette partie du chemin. Lisez-la avec `[ctx param:]` ou via le dictionnaire `ctx.params` :
+
+```objc
+[router get:@"/users/:id" handler:^id(KamoContext *ctx) {
+    return [User findOrFail:[ctx param:@"id"]];
+}];
+
+[router get:@"/posts/:post_id/comments/:comment_id" handler:^id(KamoContext *ctx) {
+    NSString *postId = ctx.params[@"post_id"];
+    NSString *commentId = ctx.params[@"comment_id"];
+    return @{@"post": postId, @"comment": commentId};
+}];
+```
+
+Les paramètres sont toujours des `NSString`. Ils proviennent de `request.path`, déjà décodé (percent-decoding) : `/tags/caf%C3%A9` donne `café`. Un paramètre correspond à exactement un segment : `:id` ne contient jamais de `/`.
+
+### Paramètres optionnels
+
+Ajoutez `?` après le nom pour rendre le dernier segment optionnel. S’il est absent, `[ctx param:]` renvoie `nil` :
+
+```objc
+[router get:@"/archive/:year?" handler:^id(KamoContext *ctx) {
+    NSString *year = [ctx param:@"year"];
+    return year ? [NSString stringWithFormat:@"Posts from %@", year] : @"All posts";
+}];
+```
+
+Cette route répond à la fois à `/archive` et à `/archive/2025`. Seul le dernier segment d’un motif peut être optionnel ; enregistrer `/:lang?/posts` lève `NSInvalidArgumentException`.
+
+### Wildcards
+
+Un `*` final capture le reste du chemin, slashs compris, sous le nom de paramètre `*` :
+
+```objc
+[router get:@"/docs/*" handler:^id(KamoContext *ctx) {
+    NSString *page = ctx.params[@"*"];    // "/docs/http/routing" -> "http/routing"
+    return [ctx view:@"docs/page" with:@{@"page": page}];
+}];
+```
+
+Le wildcard correspond aussi à un reste vide : `/docs` correspond à `/docs/*`, avec une chaîne vide pour `*`. Un `*` ailleurs qu’en dernier segment lève `NSInvalidArgumentException`.
+
+### Contraintes par expression régulière
+
+Sans contrainte, `:id` correspond à n’importe quel segment : `/users/latest` atteindrait donc la route `/users/:id` avec `id` valant `latest`. Contraignez un paramètre avec `where:matches:` :
+
+```objc
+[[router get:@"/users/:id" action:@"UsersController#show"] where:@"id" matches:@"[0-9]+"];
+
+[[[router get:@"/posts/:year/:slug" action:@"PostsController#archived"]
+    where:@"year" matches:@"[0-9]{4}"]
+    where:@"slug" matches:@"[a-z0-9-]+"];
+```
+
+L’expression est ancrée pour vous (elle doit correspondre au segment entier) et utilise la syntaxe de `NSRegularExpression`. Quand une valeur ne la respecte pas, la route ne correspond tout simplement pas et le routeur continue de chercher ; si rien d’autre ne correspond, le client reçoit une 404. Les contraintes fonctionnent aussi sur les paramètres optionnels. Une expression invalide lève `NSInvalidArgumentException` au démarrage.
+
+## Comment les routes sont choisies
+
+Le routeur ne s’arrête pas à la première route qui correspond. Il compare tous les candidats et garde le plus spécifique : l’ordre d’enregistrement compte donc rarement.
+
+1. **D’abord les méthodes.** Les routes qui n’acceptent pas la méthode de la requête sont ignorées. `POST /posts/create` correspond à `POST /posts/:id`, même si `GET /posts/create` existe.
+2. **Segment par segment.** À chaque position, un segment statique l’emporte sur un `:param`, qui l’emporte sur un `:param?` optionnel, qui l’emporte sur un wildcard `*`. Ainsi, `GET /posts/create` atteint une route `/posts/create` avant `/posts/:id`, quel que soit l’ordre d’enregistrement.
+3. **Le plus court gagne** quand deux motifs ont les mêmes types de segments jusqu’à la longueur du plus court.
+4. **Le premier enregistré gagne** quand deux routes sont exactement aussi spécifiques.
+
+Quelques règles supplémentaires s’appliquent à tous les chemins :
+
+- Les slashs finaux et répétés sont ignorés : `/posts/`, `//posts` et `/posts` sont le même chemin, pour les motifs comme pour les requêtes.
+- Les chemins sont sensibles à la casse : `/Posts` ne correspond pas à `/posts`.
+- La query string n’intervient jamais dans la correspondance.
+
+### HEAD, 404 et 405
+
+Une requête `HEAD` correspond à toute route qui accepte `GET`. Le handler s’exécute normalement et le serveur envoie les en-têtes, y compris le vrai `Content-Length`, sans le corps. Vous n’avez pas besoin d’enregistrer de routes `HEAD`.
+
+Quand aucune route ne correspond au chemin, l’application répond `404 Not Found` avec le message `Cannot GET /the/path`.
+
+Quand le chemin correspond à une route mais pas avec cette méthode, l’application répond `405 Method Not Allowed` et ajoute un en-tête `Allow` qui liste les méthodes acceptées :
+
+```text
+DELETE /posts/7  ->  405 Method Not Allowed
+Allow: GET, HEAD, POST
+```
+
+Ces deux erreurs passent par la [gestion des erreurs](/fr/docs/errors) habituelle : elles sont en JSON pour les clients d’API et en page HTML sinon, et vous pouvez les personnaliser avec `app.errorHandler`.
+
+## Routes nommées
+
+Donnez un nom à une route avec `as:` et construisez son URL de n’importe où au lieu d’écrire les chemins en dur :
+
+```objc
+[[router get:@"/posts/:id" action:@"PostsController#show"] as:@"posts.show"];
+```
+
+`as:`, `where:matches:` et `middleware:` renvoient tous la route : ils s’enchaînent donc dans n’importe quel ordre :
+
+```objc
+[[[[router get:@"/posts/:id/edit" action:@"PostsController#edit"]
+    as:@"posts.edit"]
+    where:@"id" matches:@"[0-9]+"]
+    middleware:@[@"auth"]];
+```
+
+### Générer des URL
+
+`urlFor:params:` remplit le motif avec les paramètres que vous lui passez. Elle est disponible sur le routeur, sur le contexte et, sous le nom `route()`, dans les templates :
+
+```objc
+NSString *url = [ctx urlFor:@"posts.show" params:@{@"id": post.id}];   // "/posts/12"
+
+[ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];         // 302 vers /posts/12
+```
+
+```kamo
+<a href="{{ route('posts.show', { id: post.id }) }}">{{ post.title }}</a>
+```
+
+Comment les paramètres sont utilisés :
+
+- Les valeurs sont converties en chaînes (`NSNumber` fonctionne) et encodées (percent-encoding) : `@{@"id": @"a b/c"}` donne `/posts/a%20b%2Fc`.
+- Les paramètres absents du motif vont dans la query string, avec les clés triées : `[router urlFor:@"posts.index" params:@{@"page": @2, @"q": @"kamo"}]` donne `/posts?page=2&q=kamo`.
+- Un paramètre optionnel manquant (ou `nil`, `NSNull`, une chaîne vide) est omis.
+- Un wildcard accepte une chaîne (`@"guides/intro"`) ou un tableau de segments (`@[@"guides", @"intro"]`) ; chaque segment est encodé séparément.
+
+`urlFor:params:` lève `NSInvalidArgumentException` quand aucune route ne porte ce nom ou qu’un paramètre obligatoire manque. Pendant une requête, cela se termine par une 500, avec la raison en mode debug :
+
+```text
+urlFor: route "posts.show" (/posts/:id) needs param "id"
+```
+
+<Callout type="tip">L’unicité des noms est une convention, pas une contrainte vérifiée : si deux routes portent le même nom, `urlFor` utilise la première enregistrée.</Callout>
+
+## Groupes de routes
+
+Les groupes appliquent un préfixe de chemin, un préfixe de nom ou des middlewares à plusieurs routes à la fois. Définissez les routes dans le block, puis configurez le groupe qu’il renvoie :
+
+```objc
+[[[[router group:^{
+    [[router get:@"/" action:@"Admin_DashboardController#index"] as:@"dashboard"];
+    [[router get:@"/users" action:@"Admin_UsersController#index"] as:@"users"];
+}] prefix:@"/admin"] as:@"admin"] middleware:@[@"auth"]];
+```
+
+Ce code définit `GET /admin`, nommée `admin.dashboard`, et `GET /admin/users`, nommée `admin.users`, toutes deux derrière le middleware `auth`. Comme dans Adonis, le groupe est configuré après l’exécution de son block ; les réglages sont appliqués à ses routes la prochaine fois que le routeur construit sa table.
+
+| Méthode | Effet |
+|--------|--------|
+| `prefix:` | Ajoute un chemin devant : `/users` devient `/admin/users`. Les slashs sont normalisés, donc `prefix:@"admin"` fonctionne aussi. |
+| `as:` | Ajoute un nom devant, avec le point : `as:@"admin"` transforme `users` en `admin.users`. Les routes sans nom restent sans nom. |
+| `middleware:` | Exécute ces middlewares (noms enregistrés ou objets) avant les middlewares propres aux routes. |
+
+### Groupes imbriqués
+
+Les groupes s’imbriquent. Les préfixes de chemin et de nom se composent du groupe le plus externe vers l’intérieur, et les middlewares s’exécutent en commençant par le groupe le plus externe, puis les groupes internes, puis ceux de la route :
+
+```objc
+[[[router group:^{
+    [[router group:^{
+        [[router get:@"/posts" action:@"ApiPostsController#index"] as:@"posts.index"];
+        [[[router post:@"/posts" action:@"ApiPostsController#store"] as:@"posts.store"] middleware:@[@"auth"]];
+    }] prefix:@"/v1"];
+}] prefix:@"/api"] as:@"api"];
+```
+
+Les deux routes sont `GET /api/v1/posts` (`api.posts.index`) et `POST /api/v1/posts` (`api.posts.store`).
+
+### Paramètres dans les préfixes
+
+Un préfixe peut contenir des paramètres ; ils sont capturés comme les autres :
+
+```objc
+[[router group:^{
+    [router get:@"/settings" action:@"TeamsController#settings"];
+}] prefix:@"/teams/:team"];
+```
+
+Dans `TeamsController#settings`, `[ctx param:@"team"]` contient le slug de l’équipe.
+
+## Routes de ressource
+
+La plupart des modèles finissent avec les sept mêmes routes : liste, affichage, création, édition, et les trois qui modifient les données. `resource:controller:` les enregistre en une ligne :
+
+```objc
+[router resource:@"posts" controller:@"PostsController"];
+```
+
+| Méthode | URI | Action | Nom de la route |
+|--------|-----|--------|------------|
+| `GET` | `/posts` | `index` | `posts.index` |
+| `GET` | `/posts/create` | `create` | `posts.create` |
+| `POST` | `/posts` | `store` | `posts.store` |
+| `GET` | `/posts/:id` | `show` | `posts.show` |
+| `GET` | `/posts/:id/edit` | `edit` | `posts.edit` |
+| `PUT`, `PATCH` | `/posts/:id` | `update` | `posts.update` |
+| `DELETE` | `/posts/:id` | `destroy` | `posts.destroy` |
+
+Le paramètre est toujours `:id`. `kamo make:controller post --resource` génère un contrôleur avec ces sept actions.
+
+### Ressources partielles
+
+Gardez ou retirez des actions avec `only:` et `except:`. `apiOnly` retire `create` et `edit`, les deux actions qui ne servent qu’à afficher des formulaires HTML :
+
+```objc
+[[router resource:@"tags" controller:@"TagsController"] only:@[@"index", @"show"]];
+[[router resource:@"comments" controller:@"CommentsController"] except:@[@"edit", @"update"]];
+[[router resource:@"photos" controller:@"PhotosController"] apiOnly];
+```
+
+### Middlewares de ressource
+
+`middleware:` sur une ressource ajoute les middlewares à chacune de ses routes :
+
+```objc
+[[[router resource:@"posts" controller:@"PostsController"]
+    except:@[@"index", @"show"]]
+    middleware:@[@"auth"]];
+```
+
+Le blog d’exemple fait la même chose (avec `only:` qui liste les cinq actions d’écriture) : tout le monde peut lire les articles, mais seuls les utilisateurs connectés peuvent en écrire.
+
+### Ressources imbriquées et namespaces
+
+Un nom de ressource peut contenir des slashs. Chaque slash devient un point dans les noms de routes :
+
+```objc
+[router resource:@"admin/users" controller:@"Admin_UsersController"];
+// GET /admin/users -> admin.users.index, GET /admin/users/:id -> admin.users.show, ...
+```
+
+Pour les ressources qui appartiennent à un parent, comme les commentaires d’un article, placez la ressource dans un groupe avec un préfixe paramétré. N’écrivez pas le paramètre dans le nom de la ressource elle-même : il se retrouverait dans les noms de routes.
+
+```objc
+[[[router group:^{
+    [router resource:@"comments" controller:@"CommentsController"];
+}] prefix:@"/posts/:post_id"] as:@"posts"];
+```
+
+On obtient ainsi `GET /posts/:post_id/comments/:id`, nommée `posts.comments.show`, et ainsi de suite. Construisez son URL avec les deux paramètres :
+
+```objc
+[ctx urlFor:@"posts.comments.show" params:@{@"post_id": post.id, @"id": comment.id}];
+```
+
+## Lister vos routes
+
+`kamo routes` compile l’application et affiche sa table de routes : c’est le moyen le plus rapide de vérifier ce qu’un groupe ou une ressource a produit. Voici un extrait du blog d’exemple :
+
+```sh
+kamo routes
+```
+
+```text
+  GET|HEAD    / ................................. home › PostsController#index
+  GET|HEAD    /about ................................................... about
+  GET|HEAD    /login ........................ login › AuthController#loginForm
+  POST        /login ...................... login.store › AuthController#login
+  POST        /logout ......................... logout › AuthController#logout
+  GET|HEAD    /posts/:id ................... posts.show › PostsController#show
+  GET|HEAD    /posts/create ............ posts.create › PostsController#create
+  POST        /posts ..................... posts.store › PostsController#store
+  GET|HEAD    /posts/:id/edit .............. posts.edit › PostsController#edit
+  PUT|PATCH   /posts/:id ............... posts.update › PostsController#update
+  DELETE      /posts/:id ............. posts.destroy › PostsController#destroy
+  GET|HEAD    /api/posts .......... api.posts.index › ApiPostsController#index
+  POST        /api/posts .......... api.posts.store › ApiPostsController#store
+
+                                                           Showing [13] routes
+```
+
+Les routes sont listées dans l’ordre d’enregistrement, avec leur motif complet (préfixes de groupe compris), leur nom final et leur action de contrôleur. Une route à block n’a pas d’action : seul son nom apparaît (`about`), ou rien du tout si elle n’a pas de nom.
+
+Ajoutez `-v` pour voir les middlewares de chaque route ; c’est ainsi que vous vérifiez que le middleware `auth` d’un groupe a bien atteint toutes ses routes :
+
+```sh
+kamo routes -v
+```
+
+```text
+  POST        /logout ......................... logout › AuthController#logout
+              ⇂ auth
+  GET|HEAD    /posts/:id ................... posts.show › PostsController#show
+  GET|HEAD    /posts/create ............ posts.create › PostsController#create
+              ⇂ auth
+```
+
+`kamo routes --json` affiche les mêmes informations sous forme de tableau JSON, pour les scripts. Le binaire compilé répond directement à la même commande : `./build/debug/blog routes`.
+
+## Inspecter le routeur dans le code
+
+Quelques méthodes en lecture seule sont utiles dans les tests et l’outillage :
+
+```objc
+KamoRoute *route = [router routeNamed:@"posts.show"];
+route.pattern;      // "/posts/:id" (avec les préfixes de groupe)
+route.methods;      // @[@"GET"]
+route.action;       // "PostsController#show", nil pour les routes à block
+route.middleware;   // liste effective : middlewares de groupe d’abord, puis ceux de la route
+
+NSArray<NSString *> *allowed = [router allowedMethodsForPath:@"/posts/7"];  // @[@"DELETE", @"GET", @"HEAD", ...]
+NSArray<KamoRoute *> *all = router.routes;                                  // ordre d’enregistrement
+
+BOOL notAllowed = NO;
+KamoRouteMatch *match = [router match:@"GET" path:@"/posts/7" methodNotAllowed:&notAllowed];
+match.params;       // @{@"id": @"7"}
+```
+
+Dans un handler, `ctx.route` est la route trouvée. Elle vaut `nil` pendant l’exécution des middlewares globaux, avant le routage, et en cas de 404.

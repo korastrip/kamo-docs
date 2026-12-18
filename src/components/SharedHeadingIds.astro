@@ -1,0 +1,8 @@
+---
+import { replaceHeadingIds } from '../lib/headingIds';
+
+interface Props { ids: string[] | null }
+const { ids } = Astro.props;
+const html = await Astro.slots.render('default');
+---
+<Fragment set:html={ids ? replaceHeadingIds(html, ids) : html} />

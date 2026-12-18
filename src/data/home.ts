@@ -129,3 +129,48 @@ export const templateShowcase = {
   </form>
 @end`,
 };
+
+// French copy for the homepage, keyed by the English text above. Code samples stay in English.
+const fr: Record<string, string> = {
+  Views: 'Vues',
+  Data: 'Données',
+  Users: 'Utilisateurs',
+  Routing: 'Routage',
+  Controllers: 'Contrôleurs',
+  'JSON & plists': 'JSON et plists',
+  'Static files': 'Fichiers statiques',
+  Models: 'Modèles',
+  Relationships: 'Relations',
+  Authentication: 'Authentification',
+  Security: 'Sécurité',
+  'Params, constraints, named routes, groups and resources.': 'Paramètres, contraintes, routes nommées, groupes et ressources.',
+  'Global, named or per route. Blocks or classes.': 'Globaux, nommés ou par route. En blocks ou en classes.',
+  'Plain classes resolved by name, one instance per request.': 'Des classes simples résolues par leur nom, une instance par requête.',
+  'Return a dictionary or a model. Kamo negotiates the format.': 'Renvoyez un dictionnaire ou un modèle, Kamo négocie le format.',
+  'Edge-style .kamo files with layouts, components and slots.': 'Des fichiers .kamo façon Edge, avec layouts, composants et slots.',
+  'Write markup as Objective-C functions and blocks.': 'Écrivez le HTML avec des fonctions et des blocks Objective-C.',
+  'Class merging, variants and a production build path.': 'Fusion de classes, variantes et build de production.',
+  'ETags, ranges and caching for everything in public/.': 'ETags, ranges et cache pour tout ce qui est dans public/.',
+  'Properties map to columns. Hooks, hidden fields, JSON.': 'Les propriétés deviennent des colonnes. Hooks, champs masqués, JSON.',
+  'Fluent, bound and paginated, on SQLite in WAL mode.': 'Fluide, paramétré et paginé, sur SQLite en mode WAL.',
+  'A schema builder with batches and rollbacks.': 'Un schema builder avec lots et rollbacks.',
+  'hasMany, belongsTo and eager loading with preload.': 'hasMany, belongsTo et chargement anticipé avec preload.',
+  'Session login, guards and bearer access tokens.': 'Connexion par session, guards et jetons d’accès bearer.',
+  'Chainable schemas with 422 JSON or redirect-back errors.': 'Des schémas chaînables : erreurs en JSON 422 ou retour au formulaire.',
+  'Cookie, memory or file drivers, flash messages, old input.': 'Drivers cookie, mémoire ou fichier, messages flash, anciennes saisies.',
+  'CSRF, security headers, PBKDF2 hashing, AES-GCM.': 'CSRF, en-têtes de sécurité, hachage PBKDF2, AES-GCM.',
+  'Expressive routing.': 'Un routage expressif.',
+  'Map URLs to blocks or controller actions. Name them, group them behind middleware, and generate the seven resource routes in one line.':
+    'Associez des URL à des blocks ou à des actions de contrôleur. Nommez-les, regroupez-les derrière des middlewares et générez les sept routes d’une ressource en une ligne.',
+  'Routing docs': 'Doc du routage',
+  'Controllers that return values.': 'Des contrôleurs qui renvoient des valeurs.',
+  'An action returns what the client should get: a view, a model, a dictionary, a string. Validation failures turn into a 422 or a redirect back with errors.':
+    'Une action renvoie ce que le client doit recevoir : une vue, un modèle, un dictionnaire, une chaîne. Une validation qui échoue devient une 422 ou un retour au formulaire avec les erreurs.',
+  'Models as plain classes.': 'Des modèles en classes simples.',
+  'Declare properties, get columns. Query with a fluent builder, paginate, and send models straight back as JSON or property lists.':
+    'Déclarez des propriétés, obtenez des colonnes. Interrogez avec un builder fluide, paginez, et renvoyez les modèles directement en JSON ou en property lists.',
+};
+
+export function tr(lang: 'en' | 'fr', text: string): string {
+  return lang === 'fr' ? (fr[text] ?? text) : text;
+}

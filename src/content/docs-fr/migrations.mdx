@@ -1,0 +1,478 @@
+---
+title: Migrations
+description: Décrivez le schéma de votre base de données dans des classes Objective-C versionnées, et appliquez-le, annulez-le ou reconstruisez-le depuis la ligne de commande.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Les migrations sont le gestionnaire de versions du schéma de votre base de données. Chacune est une petite classe qui sait appliquer un changement (`up:`) et l’annuler (`down:`). Elles vivent dans votre dépôt, à côté du code qui en dépend : chaque développeur, chaque exécution des tests et chaque serveur peut construire le même schéma avec une seule commande, et vous n’avez plus à vous souvenir des `ALTER TABLE` lancés à la main en production.
+
+Kamo enregistre les migrations exécutées dans une table `kamo_migrations` : `kamo migration:run` n’applique donc que les nouvelles.
+
+## Générer des migrations
+
+Utilisez `make:migration` pour créer une migration :
+
+```sh
+kamo make:migration create_posts
+```
+
+```text
+  DONE:    create database/migrations/Migration_20261218221010_CreatePosts.m
+```
+
+Le nom détermine ce que vous obtenez :
+
+- `create_<table>` (ou `Create<Table>`, `Create<Table>Table`) crée une migration qui crée la table avec un `id` et les timestamps, et la supprime dans `down:`.
+- Tout autre nom, comme `add_slug_to_posts`, crée une migration avec des méthodes `up:` et `down:` vides et un exemple commenté d’`alterTable:`.
+
+Le timestamp correspond à l’heure UTC courante, toujours postérieure à la migration existante la plus récente : l’ordre est donc respecté même si vous en générez plusieurs dans la même seconde. `make:migration` refuse de créer une seconde migration avec la même partie nominative (`CreatePosts`) ; choisissez un nom plus précis, ou passez `--force` si vous voulez vraiment les deux.
+
+Quand vous créez un modèle, `-m` (ou `--migration`) génère sa migration en même temps :
+
+```sh
+kamo make:model Post -m
+```
+
+```text
+  DONE:    create app/Models/Post.h
+  DONE:    create app/Models/Post.m
+  DONE:    create database/migrations/Migration_20261218221010_CreatePosts.m
+```
+
+`-a` (ou `--all`) ajoute aussi un seeder et un contrôleur de ressource ; voir [make:model](/fr/docs/cli#makemodel).
+
+## Structure d’une migration
+
+Une migration est un unique fichier `.m` dans `database/migrations/`, sans header. Le fichier s’appelle `Migration_<YYYYMMDDHHMMSS>_<Name>.m` et déclare une sous-classe de `KamoMigration` portant exactement le même nom :
+
+```objc title="database/migrations/Migration_20261218120100_CreatePosts.m"
+#import <Kamo/Kamo.h>
+
+@interface Migration_20261218120100_CreatePosts : KamoMigration
+@end
+
+@implementation Migration_20261218120100_CreatePosts
+
+- (void)up:(KamoSchemaBuilder *)schema {
+    [schema createTable:@"posts" with:^(KamoTableBuilder *table) {
+        [table increments:@"id"];
+        [[[[table integer:@"user_id"] references:@"users.id"] onDelete:@"cascade"] index];
+        [table string:@"title"];
+        [table text:@"body"];
+        [[table boolean:@"published"] defaultTo:@NO];
+        [table timestamps];
+    }];
+}
+
+- (void)down:(KamoSchemaBuilder *)schema {
+    [schema dropTable:@"posts"];
+}
+
+@end
+```
+
+`up:` applique le changement ; `down:` l’annule, et doit laisser le schéma exactement tel qu’il était avant `up:`.
+
+La façon dont les migrations sont trouvées impose quelques règles :
+
+- **Découverte.** Il n’y a aucune liste à maintenir. À l’exécution, Kamo rassemble toutes les sous-classes de `KamoMigration` chargées. Le `CMakeLists.txt` généré compile chaque `.m` de `database/` dans l’application : un nouveau fichier est donc pris en compte au build suivant. (Si vous déplacez les migrations dans une bibliothèque statique, liez-la avec `-ObjC` ou `--whole-archive`, sinon l’éditeur de liens écarte les classes.)
+- **Ordre.** Les migrations s’exécutent dans l’ordre des noms de classe. C’est le timestamp du nom qui fait correspondre cet ordre à celui de leur création.
+- **Identité.** C’est le nom de classe qui est enregistré dans `kamo_migrations`. Renommer une migration déjà exécutée la fait passer pour nouvelle aux yeux de Kamo, qui signale l’ancien nom comme manquant.
+
+## Exécuter les migrations
+
+```sh
+kamo migration:run
+```
+
+```text
+  INFO  Running migrations.
+
+  Migration_20261218120000_CreateUsers .............................. 2ms DONE
+  Migration_20261218120100_CreatePosts .............................. 0ms DONE
+```
+
+`kamo` compile l’application, puis lance `build/debug/<app> migration:run` depuis la racine du projet. Toutes les migrations en attente s’exécutent, dans l’ordre, en un nouveau **lot**. Quand rien n’est en attente, vous obtenez `INFO  Nothing to migrate.`
+
+Chaque migration s’exécute dans sa propre transaction, avec la ligne qui l’enregistre. Si une migration échoue, ses changements sont annulés et rien n’est enregistré pour elle ; la commande s’arrête, affiche l’erreur (avec la requête SQL en cause, s’il y en a une) et se termine avec le statut 1 :
+
+```text
+  INFO  Running migrations.
+
+  Migration_20261218130000_AddSlugToPosts ........................... 0ms FAIL
+
+  ERROR  Migration_20261218130000_AddSlugToPosts: SQLite cannot add a UNIQUE column (slug); add it, then use unique:@[...]
+```
+
+Les migrations exécutées avant celle qui a échoué, dans la même commande, restent appliquées et appartiennent au nouveau lot. Corrigez la migration et relancez la commande : elle reprend là où elle s’était arrêtée.
+
+### État des migrations
+
+`migration:status` liste toutes les migrations, en indiquant si elles ont été exécutées (et dans quel lot) ou si elles sont encore en attente :
+
+```sh
+kamo migration:status
+```
+
+```text
+  Migration name .............................................. Batch / Status
+  Migration_20261218120000_CreateUsers ............................... [1] Ran
+  Migration_20261218120100_CreatePosts ............................... [1] Ran
+  Migration_20261218130000_AddSlugToPosts ............................ [2] Ran
+  Migration_20261218140000_CreateReplies ............................. Pending
+```
+
+Une migration enregistrée comme exécutée mais dont la classe n’est plus compilée dans l’application apparaît comme `[N] Missing`. En général, cela signifie qu’un fichier a été supprimé ou renommé.
+
+### Rollback
+
+`migration:rollback` annule le dernier lot : la commande appelle `down:` sur chacune de ses migrations, de la plus récente à la plus ancienne, et supprime leurs enregistrements :
+
+```sh
+kamo migration:rollback
+```
+
+```text
+  INFO  Rolling back migrations.
+
+  Migration_20261218130000_AddSlugToPosts ........................... 0ms DONE
+```
+
+Comme un lot regroupe tout ce qu’un `migration:run` a appliqué, un rollback après un déploiement annule exactement les migrations de ce déploiement. Relancez la commande pour remonter plus loin.
+
+`migration:reset` annule tous les lots, l’un après l’autre, jusqu’à ce qu’aucune migration ne soit plus enregistrée :
+
+```sh
+kamo migration:reset
+```
+
+Un rollback exige que toutes les migrations du lot soient compilées : quand la commande tombe sur une migration dont la classe manque, elle s’arrête avec une erreur.
+
+### Reconstruire la base de données
+
+`migration:fresh` supprime toutes les tables, puis exécute toutes les migrations depuis zéro en tant que lot 1. Elle n’appelle aucune méthode `down:` : elle fonctionne donc même quand un `down:` est cassé ou absent. `--seed` lance ensuite vos [seeders](/fr/docs/seeding) :
+
+```sh
+kamo migration:fresh --seed
+```
+
+Les clés étrangères sont désactivées pendant la suppression des tables : l’ordre n’a donc pas d’importance. Les vues SQL ne sont pas supprimées.
+
+<Callout type="warning">`migration:fresh` et `migration:reset` effacent toutes vos données. Elles sont prévues pour le développement et les tests.</Callout>
+
+### Exécuter les migrations en production
+
+Sur un serveur, vous lancez directement l’application compilée ; l’outil `kamo` n’est pas nécessaire :
+
+```sh
+KAMO_ENV=production ./build/release/blog migration:run
+```
+
+Si `kamo` y est installé, `KAMO_BUILD=release kamo migration:run` fait la même chose via la CLI : avec `KAMO_BUILD=release`, les commandes transmises compilent et lancent `build/release` au lieu de `build/debug`.
+
+Avec le `Dockerfile` généré, lancez un conteneur ponctuel qui partage le volume de données :
+
+```sh
+docker run --rm --env-file .env.production -v blog-data:/data blog /app/blog migration:run
+```
+
+Quand `KAMO_ENV` vaut `production`, les commandes destructrices `migration:rollback`, `migration:reset` et `migration:fresh` refusent de s’exécuter sans `--force` :
+
+```sh
+./build/release/blog migration:rollback --force
+```
+
+`migration:run` n’a besoin d’aucune option. Vous pouvez la lancer sans risque pendant que le serveur tourne : grâce au mode WAL, le serveur continue de lire pendant la migration, et les écritures l’attendent (jusqu’au délai d’attente de 5 secondes).
+
+<Callout type="tip">Écrivez des migrations qui fonctionnent sur une table remplie de données. Ajouter une colonne `NOT NULL` exige une valeur par défaut, un nouvel index unique échoue si des lignes existantes contiennent des doublons, et une longue migration de données garde le verrou d’écriture pendant toute son exécution.</Callout>
+
+## Tables
+
+### Créer des tables
+
+`createTable:with:` crée une table. Le block reçoit un `KamoTableBuilder` sur lequel vous déclarez colonnes, index et contraintes :
+
+```objc
+[schema createTable:@"users" with:^(KamoTableBuilder *table) {
+    [table increments:@"id"];
+    [table string:@"name"];
+    [[table string:@"email"] unique];
+    [table string:@"password"];
+    [[table boolean:@"is_admin"] defaultTo:@NO];
+    [table timestamps];
+}];
+```
+
+Tout ce qui est déclaré dans le block (la table et ses index) est créé d’un seul coup : si une instruction échoue, aucune n’est conservée.
+
+`createTableIfNotExists:with:` ne fait rien si la table existe déjà (ses index sont eux aussi créés avec `IF NOT EXISTS`).
+
+### Vérifier l’existence de tables et de colonnes
+
+`hasTable:` et `hasColumn:inTable:` permettent à une migration de s’adapter au schéma actuel :
+
+```objc
+if (![schema hasColumn:@"slug" inTable:@"posts"]) {
+    [schema alterTable:@"posts" with:^(KamoTableBuilder *table) {
+        [[table string:@"slug"] nullable];
+    }];
+}
+```
+
+### Renommer et supprimer des tables
+
+```objc
+[schema renameTable:@"replies" to:@"comments"];
+[schema dropTable:@"comments"];
+[schema dropTableIfExists:@"comments"];
+```
+
+`dropTable:` échoue si la table n’existe pas ; `dropTableIfExists:`, non.
+
+## Colonnes
+
+### Types de colonnes
+
+Chaque méthode ajoute une colonne et renvoie un `KamoColumnBuilder` sur lequel vous pouvez enchaîner des [modificateurs](#column-modifiers) :
+
+| Méthode | Type SQL | Remarques |
+|---|---|---|
+| `increments:` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Clé primaire auto-incrémentée. Alias du `rowid` de SQLite. |
+| `bigIncrements:` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Identique à `increments:` : les entiers SQLite font toujours 64 bits. |
+| `string:` | `VARCHAR(255)` | |
+| `string:length:` | `VARCHAR(n)` | SQLite n’impose pas la longueur ; validez plutôt les données en entrée. |
+| `text:` | `TEXT` | |
+| `integer:` | `INTEGER` | |
+| `bigInteger:` | `BIGINT` | |
+| `boolean:` | `BOOLEAN` | Stocké sous forme de `0` ou `1`. |
+| `float:` | `FLOAT` | |
+| `double:` | `DOUBLE` | |
+| `decimal:` | `DECIMAL(8, 2)` | |
+| `decimal:precision:scale:` | `DECIMAL(p, s)` | |
+| `date:` | `DATE` | Stocké en texte ISO-8601. |
+| `datetime:` | `DATETIME` | Stocké en texte ISO-8601. |
+| `timestamp:` | `TIMESTAMP` | Stocké en texte ISO-8601. |
+| `json:` | `TEXT` | Texte JSON. Le type `TEXT` évite qu’une valeur comme `"123"` soit convertie en nombre. |
+| `blob:` | `BLOB` | Données binaires (`NSData`). |
+| `uuid:` | `CHAR(36)` | |
+| `timestamps` | deux colonnes `DATETIME` | Ajoute `created_at` et `updated_at`, nullables, que les [modèles](/fr/docs/models#timestamps) remplissent. |
+
+Les types SQLite sont souples : le type d’une colonne est une préférence (une « affinité »), pas un contrôle strict. Les types ci-dessus documentent donc surtout l’intention.
+
+<Callout type="warning">Les colonnes `DECIMAL` ont une affinité numérique dans SQLite : les valeurs sont stockées sous forme d’entiers ou de flottants 64 bits, pas de décimaux exacts. Pour des montants, stockez un nombre entier de centimes.</Callout>
+
+### Modificateurs de colonne
+
+Les colonnes sont `NOT NULL` sauf indication contraire. Les modificateurs renvoient le builder de colonne : ils s’enchaînent donc.
+
+```objc
+[[table text:@"bio"] nullable];
+[[table integer:@"views"] defaultTo:@0];
+[[[table string:@"slug"] nullable] unique];
+[[table datetime:@"published_at"] defaultToRaw:@"CURRENT_TIMESTAMP"];
+```
+
+| Modificateur | Effet |
+|---|---|
+| `nullable` | Autorise `NULL`. |
+| `notNullable` | Revient à `NOT NULL` (le comportement par défaut). |
+| `defaultTo:` | Une valeur par défaut : `NSString`, `NSNumber` (`@YES` devient `1`), `NSDate` ou `NSNull`. Écrite comme un littéral SQL, correctement échappé. |
+| `defaultToRaw:` | Une expression par défaut copiée telle quelle dans le SQL, comme `@"CURRENT_TIMESTAMP"`. |
+| `unique` | Ajoute une contrainte `UNIQUE`. |
+| `index` | Crée un index sur la colonne, nommé `<table>_<column>_index`. |
+| `primary` | Fait de la colonne la clé primaire, pour les tables dont la clé n’est pas un `increments:` (par exemple une clé `uuid:` ou une clé naturelle `string:`). |
+| `references:` | Ajoute une [clé étrangère](#foreign-keys) : `@"users.id"`, ou `@"users"` pour `users.id`. |
+| `onDelete:` / `onUpdate:` | L’action de la clé étrangère : `cascade`, `set null`, `restrict`, `no action` ou `set default`. |
+
+`CURRENT_TIMESTAMP` produit `2026-12-18 12:00:00` (UTC, avec une espace), et non le format ISO-8601 de Kamo. Les modèles lisent les deux, mais les deux formats ne se trient pas correctement ensemble en tant que texte. Laissez plutôt les [timestamps des modèles](/fr/docs/models#timestamps) définir les dates.
+
+## Index
+
+Un index rend rapides les recherches et les tris sur une colonne. Indexez les colonnes sur lesquelles vous filtrez, faites des jointures ou triez : clés étrangères, slugs, adresses email, `created_at` sur les grosses tables.
+
+Pour une seule colonne, utilisez le modificateur `index` ou `unique`. Pour plusieurs colonnes, utilisez les méthodes de la table :
+
+```objc
+[schema createTable:@"posts" with:^(KamoTableBuilder *table) {
+    [table increments:@"id"];
+    [[table string:@"slug"] unique];                     // contrainte UNIQUE sur la colonne
+    [[table integer:@"user_id"] index];                  // posts_user_id_index
+    [[table boolean:@"published"] defaultTo:@NO];
+    [table timestamps];
+
+    [table index:@[@"published", @"created_at"]];        // posts_published_created_at_index
+    [table unique:@[@"user_id", @"title"]];              // posts_user_id_title_unique
+    [table index:@[@"title"] name:@"posts_title_lookup"];
+}];
+```
+
+`primary:` déclare une clé primaire composite, idéale pour les tables pivot :
+
+```objc
+[schema createTable:@"post_tag" with:^(KamoTableBuilder *table) {
+    [[[table integer:@"post_id"] references:@"posts.id"] onDelete:@"cascade"];
+    [[[table integer:@"tag_id"] references:@"tags.id"] onDelete:@"cascade"];
+    [table primary:@[@"post_id", @"tag_id"]];
+}];
+```
+
+Une table n’a qu’une seule clé primaire : combiner `primary:` avec `increments:` ou une colonne `primary` lève une exception.
+
+Dans `alterTable:`, `index:` et `unique:` ajoutent des index à une table existante, et deux méthodes les suppriment :
+
+```objc
+[schema alterTable:@"posts" with:^(KamoTableBuilder *table) {
+    [table dropIndex:@[@"published", @"created_at"]];   // l’index créé par index: ou unique: sur ces colonnes
+    [table dropIndexNamed:@"posts_title_lookup"];
+}];
+```
+
+## Clés étrangères
+
+`references:` lie une colonne à une ligne d’une autre table. Kamo active le contrôle des clés étrangères de SQLite sur chaque connexion : la base refuse donc un article dont le `user_id` n’existe pas, et applique l’action `onDelete:` quand un utilisateur est supprimé.
+
+```objc
+[[[[table integer:@"user_id"] references:@"users.id"] onDelete:@"cascade"] index];
+```
+
+| Action | Quand la ligne référencée est supprimée |
+|---|---|
+| `cascade` | Les lignes qui pointent vers elle sont supprimées aussi. |
+| `set null` | Leur colonne passe à `NULL` (la colonne doit être `nullable`). |
+| `restrict` / `no action` | La suppression échoue tant que des lignes pointent vers elle. C’est le comportement par défaut. |
+| `set default` | Leur colonne reprend sa valeur par défaut. |
+
+`onUpdate:` fonctionne de la même façon quand la clé référencée change, ce qui est rare avec des identifiants entiers.
+
+SQLite n’indexe pas les colonnes de clé étrangère à votre place. Ajoutez `index` (comme ci-dessus) pour que le chargement des articles d’un utilisateur, et la cascade elle-même, ne parcourent pas toute la table.
+
+Voir [relations](/fr/docs/relationships#foreign-keys-and-cascades) pour l’interaction entre les cascades et les modèles.
+
+## Modifier des tables
+
+`alterTable:with:` modifie une table existante. Les colonnes déclarées dans le block sont ajoutées ; les autres méthodes renomment ou suppriment :
+
+```objc title="database/migrations/Migration_20261218130000_AddSlugToPosts.m"
+#import <Kamo/Kamo.h>
+
+@interface Migration_20261218130000_AddSlugToPosts : KamoMigration
+@end
+
+@implementation Migration_20261218130000_AddSlugToPosts
+
+- (void)up:(KamoSchemaBuilder *)schema {
+    [schema alterTable:@"posts" with:^(KamoTableBuilder *table) {
+        [[table string:@"slug"] nullable];
+        [[table integer:@"reading_minutes"] defaultTo:@1];
+        [table unique:@[@"slug"]];
+    }];
+}
+
+- (void)down:(KamoSchemaBuilder *)schema {
+    [schema alterTable:@"posts" with:^(KamoTableBuilder *table) {
+        [table dropIndex:@[@"slug"]];
+        [table dropColumn:@"reading_minutes"];
+        [table dropColumn:@"slug"];
+    }];
+}
+
+@end
+```
+
+| Méthode | Effet |
+|---|---|
+| toute méthode de colonne | Ajoute la colonne (`ALTER TABLE ... ADD COLUMN`). |
+| `renameColumn:to:` | Renomme une colonne. |
+| `dropColumn:` | Supprime une colonne. Nécessite SQLite 3.35 ou plus récent. |
+| `index:`, `index:name:`, `unique:` | Ajoute un index. |
+| `dropIndex:`, `dropIndexNamed:` | Supprime un index. |
+
+Toutes les instructions d’un même block `alterTable:` s’exécutent ensemble : si l’une échoue, les autres sont annulées.
+
+### Limites de SQLite
+
+L’`ALTER TABLE` de SQLite est limité, et Kamo lève une exception avant d’exécuter quoi que ce soit quand un changement ne peut pas aboutir :
+
+- **Pas de nouvelle colonne `UNIQUE`.** Ajoutez la colonne, puis `[table unique:@[@"slug"]]` comme ci-dessus.
+- **Pas de nouvelle colonne de clé primaire**, ni de `primary:` sur une table existante.
+- **Une nouvelle colonne `NOT NULL` exige une valeur par défaut non nulle**, car les lignes existantes ont besoin d’une valeur. Utilisez `nullable` ou `defaultTo:`.
+- **Impossible de supprimer** une colonne indexée, unique, ou qui fait partie de la clé primaire ou d’une clé étrangère. Supprimez d’abord son index.
+- **Impossible de changer le type, la nullabilité ou la valeur par défaut d’une colonne.** Voir ci-dessous.
+
+Pour modifier une colonne, créez une nouvelle table avec le schéma voulu, copiez les lignes, supprimez l’ancienne table et renommez la nouvelle :
+
+```objc
+- (void)up:(KamoSchemaBuilder *)schema {
+    [schema createTable:@"tags_new" with:^(KamoTableBuilder *table) {
+        [table increments:@"id"];
+        [[table string:@"name" length:50] unique];   // était nullable, désormais obligatoire et unique
+    }];
+    [schema raw:@"INSERT INTO tags_new (id, name) SELECT id, COALESCE(name, 'untitled-' || id) FROM tags"];
+    [schema dropTable:@"tags"];
+    [schema renameTable:@"tags_new" to:@"tags"];
+}
+```
+
+<Callout type="warning">Avec les clés étrangères actives, `dropTable:` supprime d’abord toutes les lignes de la table, ce qui déclenche les actions `onDelete:` des tables qui la référencent. Reconstruire ainsi une table parente comme `users` supprimerait ses articles en cascade. N’utilisez cette méthode que sur des tables qu’aucune autre ne référence avec `cascade`, ou mettez d’abord les lignes enfants de côté.</Callout>
+
+## SQL brut et modifications de données
+
+Pour tout ce que le schema builder ne couvre pas, comme les triggers, les vues SQL ou les index partiels, `raw:` exécute du SQL tel quel. Sans paramètres, il accepte plusieurs instructions séparées par `;`. `raw:params:` lie des valeurs :
+
+```objc
+[schema raw:@"CREATE INDEX posts_published_index ON posts (created_at) WHERE published = 1"];
+[schema raw:@"UPDATE posts SET reading_minutes = ? WHERE reading_minutes IS NULL" params:@[@1]];
+```
+
+`schema.database` est la [connexion](/fr/docs/database) sur laquelle la migration s’exécute, dans sa transaction. Servez-vous-en pour déplacer des données tout en changeant le schéma :
+
+```objc
+- (void)up:(KamoSchemaBuilder *)schema {
+    [schema alterTable:@"posts" with:^(KamoTableBuilder *table) {
+        [[table string:@"slug"] nullable];
+    }];
+
+    NSArray<NSDictionary *> *rows = [schema.database query:@"SELECT id, title FROM posts" params:nil error:NULL];
+    for (NSDictionary *row in rows) {
+        NSString *slug = [[row[@"title"] lowercaseString] stringByReplacingOccurrencesOfString:@" " withString:@"-"];
+        [schema.database execute:@"UPDATE posts SET slug = ? WHERE id = ?" params:@[slug, row[@"id"]] error:NULL];
+    }
+}
+```
+
+Dans les migrations, préférez le SQL aux [modèles](/fr/docs/models). Un modèle décrit le schéma d’aujourd’hui, et une ancienne migration qui l’utilise risque de casser dès que le modèle gagne une propriété que la table n’avait pas encore à ce moment-là.
+
+Les méthodes du schema builder lèvent une exception en cas d’échec ; le migrateur l’attrape, annule la migration et signale l’erreur. Pour arrêter vous-même une migration, levez une exception :
+
+```objc
+if ([schema.database query:@"SELECT 1 FROM posts WHERE slug IS NULL LIMIT 1" params:nil error:NULL].count) {
+    [NSException raise:NSInternalInconsistencyException format:@"some posts still have no slug"];
+}
+```
+
+## Exécuter les migrations depuis le code
+
+Les commandes utilisent `KamoMigrator`, que vous pouvez aussi utiliser directement, par exemple dans les tests :
+
+```objc
+KamoDatabase *db = [KamoDatabase databaseWithPath:@":memory:" error:NULL];
+[KamoDatabase setDefaultDatabase:db];
+
+NSError *error = nil;
+KamoMigrator *migrator = [[KamoMigrator alloc] initWithDatabase:db];
+NSArray<NSString *> *ran = [migrator run:&error];   // noms exécutés ; nil en cas d’échec
+if (!ran) NSLog(@"%@", error.localizedDescription);
+```
+
+| Méthode | Renvoie |
+|---|---|
+| `initWithDatabase:` | Un migrateur qui utilise toutes les migrations liées. |
+| `initWithDatabase:migrations:` | Un migrateur qui n’utilise que les classes données, triées par nom. |
+| `run:` | Les noms migrés en un nouveau lot (vide si rien n’était en attente), ou `nil`. |
+| `rollback:` | Les noms annulés du dernier lot, ou `nil`. |
+| `reset:` | Les noms annulés de tous les lots, ou `nil`. |
+| `fresh:` | Supprime toutes les tables, puis renvoie les noms migrés, ou `nil`. |
+| `status` | Des objets `KamoMigrationStatus` : `name`, `batch` (0 si en attente), `migratedAt`, `pending`, `missing`. |
+
+`+[KamoMigrator discoverMigrations]` renvoie les classes de migration liées, dans l’ordre, et `+[KamoMigration migrationName]` est le nom enregistré pour une classe.

@@ -1,0 +1,283 @@
+---
+title: Configuration
+description: Configurer une application Kamo avec des variables d’environnement et le fichier .env, et lire vos propres réglages avec KamoEnv.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Une application Kamo se configure par des variables d’environnement. Le port d’écoute, le fichier de base de données, le driver de session et la clé de chiffrement viennent tous de l’environnement : le même binaire peut donc tourner sur votre portable, en CI et sur un serveur de production sans rien recompiler.
+
+Définir une douzaine de variables à la main à chaque lancement du serveur devient vite pénible : Kamo lit donc aussi un fichier `.env` à la racine du projet. `kamo new` vous en crée un, déjà rempli pour le développement.
+
+## Le fichier .env
+
+Voici le fichier `.env` d’une application fraîchement créée :
+
+```dotenv title=".env"
+# Real environment variables win over this file.
+KAMO_ENV=development
+HOST=127.0.0.1
+PORT=3333
+# Generate one with `kamo key:generate`. Required in production.
+APP_KEY=base64:w1ygRKQ4RvE8ufNiBaFiGY2qy3yHeiC9yZGZcRI0Uo4=
+APP_DEBUG=true
+LOG_LEVEL=info
+DB_PATH=database/app.sqlite3
+SESSION_DRIVER=cookie
+```
+
+`.env` contient des secrets (au moins `APP_KEY`, et plus tard vos clés d’API) : il figure donc dans le `.gitignore` et le `.dockerignore` générés. L’application est aussi livrée avec `.env.example`, qui contient les mêmes variables et une `APP_KEY` vide. Commitez celui-là : il documente la configuration qu’attend votre application, et un collègue peut le copier en `.env` puis lancer `kamo key:generate`.
+
+Le fichier est lu dans le **répertoire courant** la première fois qu’un code demande une variable. C’est pourquoi le binaire de l’application doit être lancé depuis la racine du projet, ce que `kamo serve` et les autres commandes `kamo` font pour vous.
+
+### Syntaxe
+
+Le format est le format habituel :
+
+```dotenv title=".env"
+# Un commentaire
+APP_NAME=Kamo Blog                 # une valeur sans guillemets s’arrête à " #"
+export LOG_LEVEL=debug             # un préfixe "export " est accepté et ignoré
+MAIL_FROM="Blog <blog@example.com>"
+WELCOME="Hello\nWorld"             # guillemets doubles : \n \t \r \" \\ sont des échappements, # est conservé
+PASSWORD='p@ss#word\n'             # guillemets simples : pris littéralement
+```
+
+- Une paire `KEY=value` par ligne. Les lignes vides et celles qui commencent par `#` sont ignorées.
+- Les valeurs sans guillemets sont nettoyées des espaces autour, et un commentaire en fin de ligne commence à une espace ou une tabulation suivie de `#`.
+- Les valeurs entre guillemets doubles comprennent `\n`, `\t`, `\r`, `\"` et `\\` ; un `#` à l’intérieur fait partie de la valeur.
+- Les valeurs entre guillemets simples sont prises telles quelles, barres obliques inverses comprises.
+- Il n’y a pas d’interpolation de variables : `${HOME}` reste le texte littéral `${HOME}`.
+
+### Ordre de priorité
+
+Quand une même variable est définie à plusieurs endroits, Kamo utilise la première qu’il trouve, dans cet ordre :
+
+1. Une valeur définie dans le code avec `[env set:value:]`.
+2. Une vraie variable d’environnement du processus.
+3. Le fichier `.env` (et tout fichier ajouté avec `loadFile:error:`).
+
+C’est parce que les vraies variables d’environnement l’emportent sur le fichier que le déploiement reste simple : gardez un `.env` de développement dans le projet, et laissez systemd, Docker ou votre CI fournir les valeurs de production. Vous pouvez aussi remplacer une seule valeur le temps d’une commande :
+
+```sh title="Terminal"
+LOG_LEVEL=debug kamo serve
+DB_PATH=/tmp/blog-test.sqlite3 kamo migration:fresh
+```
+
+<Callout type="note">Pour les méthodes `default:`, une valeur vide compte comme absente. `PORT=` dans l’environnement vous donne le port par défaut, 3333, et non une erreur.</Callout>
+
+## Référence des variables d’environnement
+
+Voici toutes les variables que Kamo lit lui-même. Les valeurs par défaut s’appliquent quand une variable est absente ou vide.
+
+| Variable | Par défaut | Rôle |
+|---|---|---|
+| `KAMO_ENV` | `development` | L’environnement : `production`, `development` ou `test`. Voir [environnements](#environments). |
+| `HOST` | `0.0.0.0` | L’interface sur laquelle le serveur écoute. Le `.env` généré la fixe à `127.0.0.1` pour le développement. |
+| `PORT` | `3333` | Le port d’écoute du serveur. |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | Adresses, séparées par des virgules, dont on croit l’en-tête `X-Forwarded-For` pour calculer `request.ip`. `*` fait confiance à toutes les connexions. Voir [IP du client](/fr/docs/requests#client-ip). |
+| `APP_KEY` | aucune | La clé qui signe et chiffre les sessions, les jetons CSRF et les valeurs chiffrées. Obligatoire en production. Voir [la clé de l’application](#the-application-key). |
+| `APP_DEBUG` | `true`, `false` en production | Pages d’erreur détaillées et rechargement des templates. Voir [mode debug](#debug-mode). |
+| `LOG_LEVEL` | `info` | Le niveau minimal des lignes de log : `debug`, `info`, `warn`, `error` ou `silent`. |
+| `DB_PATH` | `database/app.sqlite3` | Le fichier de base SQLite, relatif à la racine du projet sauf s’il est absolu. `:memory:` fonctionne aussi. |
+| `SESSION_DRIVER` | `cookie` | Où sont stockées les sessions : `cookie` (chiffrées dans le cookie), `memory` (dans le processus) ou `file`. |
+| `SESSION_FILE_PATH` | `tmp/sessions` | Le répertoire du driver de session `file`, relatif au répertoire courant. |
+| `SESSION_MAX_AGE` | `7200` | Durée de vie de la session en secondes depuis la dernière écriture, et `Max-Age` du cookie. |
+| `SESSION_COOKIE_SECURE` | `true` en production, sinon `false` | Indique si le cookie de session reçoit l’attribut `Secure` (envoyé en HTTPS uniquement). |
+| `HASH_ITERATIONS` | `600000` | Le coût PBKDF2 utilisé pour hacher les mots de passe. |
+
+Quelques précisions sur le moment où elles sont lues :
+
+- `HOST` et `PORT` sont lues au démarrage du serveur. `kamo serve --host` et `--port` (ou `./blog serve --host … --port …`) ont la priorité sur elles.
+- `LOG_LEVEL` et `HASH_ITERATIONS` sont lues une seule fois, à la première utilisation du logger ou du hacheur de mots de passe.
+- `DB_PATH` est lue à la première utilisation de la base de données, pas au démarrage : les commandes qui ne touchent jamais la base ne créent donc pas le fichier.
+- Les variables `SESSION_*` sont détaillées sur la page [sessions](/fr/docs/sessions), et `HASH_ITERATIONS` sur la page [hachage et chiffrement](/fr/docs/hashing-encryption).
+
+La CLI `kamo` et les commandes de l’application respectent aussi `NO_COLOR` (pas de couleurs) et `FORCE_COLOR` (des couleurs même quand la sortie n’est pas un terminal). Voir [couleurs et variables d’environnement](/fr/docs/cli#colors-and-environment-variables) pour celles-ci et pour les autres variables que lit la CLI, comme `KAMO_BUILD`.
+
+## Environnements
+
+`KAMO_ENV` désigne l’environnement dans lequel tourne l’application. Kamo comprend trois valeurs, comparées sans tenir compte de la casse :
+
+- `development`, la valeur par défaut. Le mode debug est activé, et une `APP_KEY` manquante ne produit qu’un avertissement dans le log.
+- `production`. Le mode debug est désactivé sauf si vous l’activez, et plusieurs vérifications de sécurité s’appliquent (listées ci-dessous).
+- `test`, pour vos exécutions de tests. Du point de vue de Kamo, il se comporte comme `development` ; utilisez-le dans votre propre code pour désactiver certaines choses pendant les tests.
+
+Toute autre valeur (`staging`, par exemple) est acceptée, mais elle n’est ni production ni développement : le mode debug est activé et les vérifications de production ne s’appliquent pas. Si votre serveur de staging doit se comporter comme la production, définissez-y aussi `KAMO_ENV=production`.
+
+### Ce que change la production
+
+Définir `KAMO_ENV=production` modifie ces valeurs par défaut :
+
+- `APP_DEBUG` vaut `false` par défaut : les pages d’erreur ne montrent aucun détail de l’exception, et les templates sont compilés une fois puis mis en cache.
+- `APP_KEY` est obligatoire. Sans elle, chaque requête qui a besoin de la session répond 500 et le log explique pourquoi.
+- `SESSION_COOKIE_SECURE` vaut `true` par défaut : le navigateur n’envoie donc le cookie de session qu’en HTTPS.
+- Les commandes destructrices de base de données (`migration:rollback`, `migration:reset` et `migration:fresh`) refusent de s’exécuter sans `--force`.
+- La `WelcomePage` générée par `kamo new` référence `/css/tailwind.css` au lieu de charger Tailwind depuis son CDN.
+
+<Callout type="warning">À cause du cookie `Secure`, un build de production servi en HTTP simple (par exemple sur `http://localhost` pendant que vous l’essayez) ne peut garder personne connecté, et les formulaires échouent à la vérification CSRF. Placez-le derrière HTTPS, ou définissez `SESSION_COOKIE_SECURE=false` uniquement pour ce test en local.</Callout>
+
+### Tester l’environnement dans le code
+
+`KamoEnv` possède une propriété par environnement :
+
+```objc
+KamoEnv *env = [KamoEnv sharedEnv];
+
+if (env.production) {
+    KamoLogInfo(@"Running in %@", env.environment);   // "production"
+}
+if (env.isDevelopment || env.isTest) {
+    // insérer des données de démo, assouplir des limites...
+}
+```
+
+`environment` renvoie `KAMO_ENV` en minuscules, et `production`, `development` et `test` (aussi disponibles sous les noms `isProduction`, `isDevelopment` et `isTest`) font la comparaison pour vous.
+
+## Lire la configuration
+
+`KamoEnv` est la classe derrière tout cela. L’instance partagée, `[KamoEnv sharedEnv]`, charge `.env` depuis le répertoire courant à la première utilisation. Dans l’application, elle est aussi disponible sous `app.env`, et depuis une requête sous `ctx.app.env`.
+
+### Chaînes
+
+`get:` renvoie la valeur ou `nil` ; `get:default:` se rabat sur une valeur par défaut quand la variable est absente ou vide :
+
+```objc
+KamoEnv *env = [KamoEnv sharedEnv];
+
+NSString *mailHost = [env get:@"MAIL_HOST"];                 // nil si absente
+NSString *name = [env get:@"APP_NAME" default:@"My Blog"];
+```
+
+`KamoEnvGet` est un raccourci pour `[[KamoEnv sharedEnv] get:default:]` :
+
+```objc
+NSString *name = KamoEnvGet(@"APP_NAME", @"My Blog");
+```
+
+### Nombres et booléens
+
+`integer:default:` analyse un entier et renvoie la valeur par défaut quand la valeur est absente ou n’est pas un nombre entier. `boolean:default:` accepte `1`, `true`, `yes` et `on` pour vrai, et `0`, `false`, `no` et `off` pour faux, quelle que soit la casse ; toute autre valeur renvoie la valeur par défaut.
+
+```objc
+NSInteger perPage = [env integer:@"POSTS_PER_PAGE" default:20];
+BOOL signups = [env boolean:@"ALLOW_SIGNUPS" default:YES];
+```
+
+### Valeurs obligatoires
+
+`require:` renvoie la valeur, ou lève une exception quand la variable est absente ou vide. Appelez-la au démarrage pour la configuration sans laquelle votre application ne peut pas fonctionner : un serveur mal configuré échoue alors au lancement, et non à la première requête qui en a besoin.
+
+```objc title="main.m"
+int main(int argc, const char *argv[]) {
+    return KamoApplicationMain(argc, argv, ^(KamoApplication *app) {
+        NSString *stripeKey = [app.env require:@"STRIPE_SECRET"];
+        [app setService:stripeKey forKey:@"stripe.key"];
+        // ...
+    });
+}
+```
+
+Une exception dans le block de démarrage de `KamoApplicationMain` affiche une ligne et termine le processus avec le statut 1 :
+
+```text
+error: NSInternalInconsistencyException: Missing required environment variable STRIPE_SECRET
+```
+
+### Remplacer des valeurs
+
+`set:value:` remplace une variable pour tout le processus, au-dessus du vrai environnement et du fichier. Passer `nil` retire le remplacement. C’est surtout utile dans les tests :
+
+```objc
+[env set:@"POSTS_PER_PAGE" value:@"5"];
+// ...
+[env set:@"POSTS_PER_PAGE" value:nil];
+```
+
+### Charger un autre fichier
+
+`loadFile:error:` lit un autre fichier par-dessus les valeurs déjà chargées. Ses valeurs remplacent celles de même nom venant des fichiers précédents, mais les vraies variables d’environnement l’emportent toujours :
+
+```objc
+NSError *error = nil;
+if (![env loadFile:@".env.local" error:&error]) {
+    KamoLogWarn(@"No .env.local: %@", error.localizedDescription);
+}
+```
+
+Pour lire un fichier sans toucher à l’instance partagée, créez la vôtre : `[[KamoEnv alloc] initWithFile:@"config/mail.env"]`. Un fichier manquant n’est pas une erreur dans ce cas ; l’instance n’a simplement aucune valeur issue d’un fichier.
+
+### Vos propres réglages
+
+Il n’y a pas de système de configuration séparé : vos propres réglages sont eux aussi des variables d’environnement. Lisez-les une fois au démarrage et transmettez-les là où il le faut, plutôt que d’analyser l’environnement à chaque requête :
+
+```objc title="main.m"
+int main(int argc, const char *argv[]) {
+    return KamoApplicationMain(argc, argv, ^(KamoApplication *app) {
+        KamoViewEngine *views = [app useViews];
+        [views setGlobal:KamoEnvGet(@"APP_NAME", @"Blog") forKey:@"appName"];
+
+        [KamoORM registerCommandsWithApplication:app];
+        KamoRegisterMiddleware(app);
+        KamoRegisterRoutes(app.router);
+    });
+}
+```
+
+Ajoutez ensuite la variable à `.env.example`, pour que la personne suivante sache qu’elle existe.
+
+<Callout type="tip">`KamoEnv` est thread-safe : vous pouvez donc le lire depuis un handler de requête. Lire au démarrage reste préférable : une faute de frappe dans un nom de variable se voit immédiatement, et non à la première visite d’une page rarement consultée.</Callout>
+
+## Mode debug
+
+Le mode debug détermine ce qu’une page d’erreur révèle. Il est contrôlé par `APP_DEBUG` et, quand celle-ci n’est pas définie, il est activé partout sauf en production.
+
+Quand le mode debug est activé :
+
+- Une page d’erreur 500 affiche le nom de l’exception, sa raison et la pile d’appels. Les réponses d’erreur JSON reçoivent les clés `"exception"` et `"stack"`.
+- Les templates de `resources/views` sont surveillés et recompilés au rendu suivant s’ils ont changé : vous pouvez les modifier sans redémarrer.
+
+Quand il est désactivé, une 500 répond seulement `Internal Server Error` (les détails partent quand même dans le log), et les templates sont compilés une fois puis mis en cache. Les autres statuts, comme une 404 ou une 403 levée avec `KamoAbort`, affichent toujours leur message. La page [gestion des erreurs](/fr/docs/errors) décrit en détail les réponses d’erreur.
+
+Vous pouvez lire ou modifier le mode dans le code via `app.debug`. Si vous le modifiez, faites-le avant d’appeler `[app useViews]`, qui décide de la mise en cache des templates à la création du moteur de vues :
+
+```objc title="main.m"
+return KamoApplicationMain(argc, argv, ^(KamoApplication *app) {
+    app.debug = [app.env boolean:@"APP_DEBUG" default:NO];
+    [app useViews];
+    // ...
+});
+```
+
+<Callout type="warning">Ne faites jamais tourner un serveur public avec `APP_DEBUG=true`. Les piles d’appels révèlent des chemins de fichiers, des noms de classes et parfois des données.</Callout>
+
+## La clé de l’application
+
+`APP_KEY` est le secret dont Kamo dérive les clés qui chiffrent les cookies de session, signent les jetons CSRF et chiffrent toute valeur passée à l’encrypter. Elle accepte deux formes :
+
+- `base64:` suivi de 32 octets aléatoires encodés en base64. C’est ce que génère Kamo. Le base64 standard et le base64 URL-safe sont tous deux acceptés, avec au moins 16 octets une fois décodé.
+- N’importe quelle autre chaîne d’au moins 32 caractères.
+
+### Générer une clé
+
+`kamo new` écrit une clé neuve dans `.env`. Pour en créer une dans un projet existant, lancez :
+
+```sh title="Terminal"
+kamo key:generate
+```
+
+La commande écrit `APP_KEY=base64:…` dans `.env`, en remplaçant la ligne existante sur place (les autres lignes, les commentaires et les préfixes `export` sont conservés) ou en en ajoutant une. Si `.env` n’existe pas, il est d’abord créé à partir de `.env.example`. Une clé existante et non vide n’est jamais remplacée, sauf si vous passez `--force`.
+
+Pour obtenir une clé sans toucher à aucun fichier, par exemple pour un gestionnaire de secrets de production, utilisez `--show`. Cela fonctionne aussi en dehors d’un projet :
+
+```sh title="Terminal"
+kamo key:generate --show
+```
+
+### Clé manquante ou modifiée
+
+En développement et en test, une `APP_KEY` manquante produit un avertissement dans le log et Kamo utilise une clé aléatoire qui vit aussi longtemps que le processus. Tout fonctionne, mais les sessions ne survivent pas à un redémarrage : vous êtes donc déconnecté à chaque recompilation de `kamo serve --watch`.
+
+En production, une clé manquante est une erreur. Les commandes comme `migration:run` fonctionnent toujours, car rien n’y est chiffré, mais chaque requête qui touche à la session répond 500 et le log explique que `APP_KEY` n’est pas définie.
+
+<Callout type="warning">Gardez la même `APP_KEY` d’un déploiement à l’autre et sur tous les serveurs d’une même application. La changer invalide tous les cookies de session et tous les jetons CSRF (tout le monde est déconnecté), et tout ce que vous avez chiffré avec l’ancienne clé ne peut plus être déchiffré.</Callout>

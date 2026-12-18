@@ -1,0 +1,424 @@
+---
+title: Query builder
+description: Construisez des requêtes SELECT, UPDATE, DELETE et INSERT en enchaînant des appels Objective-C, avec chaque valeur liée en toute sécurité.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Le query builder écrit le SQL à votre place. Vous enchaînez des appels comme `where:equals:` et `orderByDesc:`, puis une méthode terminale comme `all` ou `count` exécute la requête. Les noms de colonnes et de tables sont validés et chaque valeur est liée comme paramètre : une requête construite à partir des données d’une requête HTTP ne peut pas se transformer en injection SQL.
+
+Ce même builder fait tourner les [modèles](/fr/docs/models) : `[Post query]` renvoie une requête dont les résultats sont des objets `Post`. Tout ce qui figure sur cette page fonctionne avec les deux types de requêtes.
+
+## Démarrer une requête
+
+Il y a deux façons de démarrer une requête :
+
+```objc
+// Lignes d’une table, sous forme de NSDictionary.
+NSArray<NSDictionary *> *rows = [[KamoQuery table:@"posts"] all];
+
+// Lignes de la table d’un modèle, sous forme d’instances du modèle.
+NSArray<Post *> *posts = [[Post query] all];
+```
+
+`[KamoQuery table:]` utilise la base de données par défaut ; `[KamoQuery table:database:]` en prend une [autre](/fr/docs/database#using-several-databases). `[KamoQuery queryWithModel:Post.class]` est la forme longue de `[Post query]`.
+
+Les requêtes de modèle acceptent aussi les noms de propriétés pour leurs propres colonnes, dans les conditions, `orderBy:`, `select:`, `pluck:` et les clés de `insert:` et `update:` : `where:@"userId" equals:@1` et `where:@"user_id" equals:@1` sont la même condition. Les noms qualifiés (`posts.user_id`) et les colonnes de jointure sont toujours des noms de colonnes.
+
+### Les requêtes sont mutables
+
+Les méthodes du builder modifient la requête sur laquelle elles sont appelées et la renvoient : c’est ce qui permet de les enchaîner. Cela signifie aussi qu’ajouter une condition à une requête que vous conservez modifie cette requête. Pour décliner une requête de base, copiez-la d’abord ; `KamoQuery` adopte `NSCopying` :
+
+```objc
+KamoQuery *published = [[Post query] where:@"published" equals:@YES];
+
+KamoQuery *popular = [[published copy] where:@"views" op:@">" value:@1000];
+KamoQuery *recent = [[published copy] orderByDesc:@"created_at"];
+
+NSInteger total = [published count];   // les deux copies ne l’affectent pas
+```
+
+Un objet requête n’est pas thread-safe. Construisez-le et exécutez-le sur un seul thread, ce que fait de toute façon un handler de requête.
+
+## Récupérer des résultats
+
+### Toutes les lignes
+
+`all` exécute le `SELECT` et renvoie toutes les lignes correspondantes :
+
+```objc
+NSArray<Post *> *posts = [[[[Post query] where:@"published" equals:@YES]
+                           orderByDesc:@"created_at"]
+                          all];
+
+for (Post *post in posts) {
+    NSLog(@"%@", post.title);
+}
+```
+
+### Une seule ligne
+
+`first` ajoute `LIMIT 1` à une copie de la requête et renvoie le premier résultat, ou `nil` :
+
+```objc
+Post *latest = [[[Post query] orderByDesc:@"created_at"] first];
+NSDictionary *row = [[[KamoQuery table:@"users"] where:@"email" equals:@"ada@example.com"] first];
+```
+
+`firstOrFail` fait la même chose, mais interrompt la requête HTTP avec une 404 si rien ne correspond. C’est ce qu’il vous faut dans un contrôleur :
+
+```objc
+Post *post = [[[Post query] where:@"slug" equals:[ctx param:@"slug"]] firstOrFail];
+```
+
+La 404 est un `KamoAbort` : le [gestionnaire d’erreurs](/fr/docs/errors) l’affiche comme n’importe quelle autre erreur HTTP.
+
+### Une liste de valeurs de colonne
+
+`pluck:` renvoie les valeurs d’une colonne, dans l’ordre. Les valeurs `NULL` reviennent sous forme de `NSNull` :
+
+```objc
+NSArray<NSString *> *titles = [[[Post query] orderBy:@"title"] pluck:@"title"];
+NSArray<NSNumber *> *authorIds = [[[Post query] where:@"published" equals:@YES] pluck:@"user_id"];
+```
+
+### Compter les lignes et vérifier leur existence
+
+`count` exécute `SELECT COUNT(*)` sur les mêmes `FROM`, jointures et conditions, en ignorant la liste des colonnes, le tri, la limite et l’offset. `exists` demande à SQLite si au moins une ligne correspond, et s’arrête à la première :
+
+```objc
+NSInteger drafts = [[[Post query] where:@"published" equals:@NO] count];
+
+NSString *email = [ctx.request input:@"email"];
+if ([[[User query] where:@"email" equals:email] exists]) {
+    // l’adresse est déjà prise
+}
+```
+
+Il n’existe pas de helpers `sum:`, `max:` ou `avg:`. Utilisez `selectRaw:` (voir plus bas) ou une [requête brute](/fr/docs/database#selecting-rows).
+
+## Choisir les colonnes
+
+Par défaut, une requête sélectionne `table.*`. `select:` remplace cette liste :
+
+```objc
+NSArray<NSDictionary *> *rows = [[[KamoQuery table:@"users"] select:@[@"id", @"name"]] all];
+```
+
+Chaque entrée peut être une colonne (`title`), une colonne qualifiée (`posts.title`), toutes les colonnes d’une table (`users.*`), `*`, ou une colonne avec un alias (`users.name as author`). Dans une requête de modèle, un nom de propriété seul est converti en sa colonne.
+
+`selectRaw:` ajoute une expression SQL brute à la liste des colonnes. Servez-vous-en pour les valeurs calculées :
+
+```objc
+NSArray<Post *> *posts = [[[Post query] selectRaw:@"length(body) AS body_length"] all];
+NSNumber *length = [posts.firstObject attribute:@"body_length"];
+```
+
+Si rien n’a encore été sélectionné, `table.*` reste devant l’expression : la requête ci-dessus sélectionne donc `"posts".*, length(body) AS body_length`. Pour des rapports composés uniquement d’agrégats (`COUNT`, `SUM`, `MAX`), une [requête brute](/fr/docs/database#selecting-rows) est plus lisible.
+
+`selectRaw:` est recopié tel quel dans le SQL. Ne le construisez jamais à partir de saisies utilisateur.
+
+### Colonnes supplémentaires sur les modèles
+
+Quand une requête de modèle sélectionne des colonnes qui ne sont pas des propriétés, comme un alias ou une colonne jointe, les valeurs sont conservées sur chaque instance. Lisez-les avec `attribute:`, ou toutes à la fois avec `extras` :
+
+```objc
+Post *post = [[[[[Post query] select:@[@"posts.*", @"users.name as author_name"]]
+                join:@"users" on:@"users.id" equals:@"posts.user_id"]
+               where:@"posts.id" equals:@1]
+              first];
+
+NSString *author = [post attribute:@"author_name"];
+```
+
+Dans les [templates](/fr/docs/views), les colonnes supplémentaires sont aussi accessibles par leur nom : `{{ post.author_name }}`. Elles ne figurent pas dans la sortie JSON du modèle.
+
+## Jointures
+
+`join:on:equals:` ajoute un `INNER JOIN` ; `leftJoin:on:equals:` ajoute un `LEFT JOIN`, qui conserve les lignes sans correspondance. Les deux derniers arguments sont des colonnes qui doivent être égales :
+
+```objc
+NSArray<NSDictionary *> *rows = [[[[[KamoQuery table:@"posts"]
+                                     select:@[@"posts.id", @"posts.title", @"users.name as author"]]
+                                    join:@"users" on:@"users.id" equals:@"posts.user_id"]
+                                   where:@"users.name" equals:@"Ada"]
+                                  all];
+// @[@{@"id": @1, @"title": @"Hello", @"author": @"Ada"}, ...]
+
+NSArray<NSDictionary *> *withReplies = [[[[KamoQuery table:@"posts"]
+                                          select:@[@"posts.title", @"replies.body as reply"]]
+                                         leftJoin:@"replies" on:@"replies.post_id" equals:@"posts.id"]
+                                        all];
+```
+
+Les dictionnaires de résultats ont pour clés les noms de colonnes renvoyés par SQLite, sans préfixe de table. Quand deux tables jointes ont une colonne du même nom (`id`, `created_at`), une seule valeur subsiste dans le dictionnaire : donnez un alias aux autres.
+
+Une condition de jointure ne peut que tester l’égalité entre deux colonnes. Pour tout le reste (plusieurs conditions, `OR`, sous-requêtes), écrivez une [requête brute](/fr/docs/database#running-raw-sql).
+
+## Clauses where
+
+### Conditions simples
+
+`where:equals:` ajoute `column = ?`. `where:op:value:` vous laisse choisir l’opérateur :
+
+```objc
+KamoQuery *query = [[[Post query] where:@"published" equals:@YES]
+                    where:@"views" op:@">=" value:@100];
+
+[[Post query] where:@"title" op:@"like" value:@"%objc%"];
+[[User query] where:@"created_at" op:@"<" value:[NSDate dateWithTimeIntervalSinceNow:-86400]];
+```
+
+Opérateurs pris en charge, en majuscules ou en minuscules et avec n’importe quels espaces : `=`, `==`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, `like`, `not like`, `glob`, `is`, `is not`. Tout autre opérateur lève `NSInvalidArgumentException`.
+
+Les valeurs suivent les [règles de liaison](/fr/docs/database#binding-values) : `@YES` correspond à une colonne booléenne stockée comme `1`, un `NSDate` est comparé sous forme de texte ISO-8601, etc.
+
+`nil` et `NSNull` sont traduits dans le SQL qui convient pour `NULL`, car `column = NULL` n’est jamais vrai en SQL :
+
+```objc
+[[Post query] where:@"published_at" equals:nil];            // published_at IS NULL
+[[Post query] where:@"published_at" op:@"!=" value:nil];    // published_at IS NOT NULL
+```
+
+Appeler `where:` plusieurs fois relie les conditions par `AND`.
+
+### Conditions OR
+
+`orWhere:equals:` et `orWhere:op:value:` relient plutôt leur condition par `OR` :
+
+```objc
+NSArray *rows = [[[[KamoQuery table:@"users"] where:@"name" equals:@"Ada"]
+                  orWhere:@"name" equals:@"Bob"]
+                 all];
+```
+
+<Callout type="warning">Les conditions sont écrites dans l’ordre où vous les ajoutez, sans parenthèses, et SQL évalue `AND` avant `OR`. `[[[q where:@"published" equals:@YES] where:@"user_id" equals:@1] orWhere:@"user_id" equals:@2]` signifie `published = 1 AND user_id = 1 OR user_id = 2`, ce qui renvoie aussi les brouillons de l’utilisateur 2. Utilisez un groupe dès que vous mélangez `AND` et `OR`.</Callout>
+
+### Grouper des conditions
+
+`whereGroup:` entoure de parenthèses les conditions ajoutées dans son block. `orWhereGroup:` fait de même et relie le groupe par `OR` :
+
+```objc
+// published = 1 AND (user_id = 1 OR user_id = 2)
+NSArray<Post *> *posts = [[[[Post query] where:@"published" equals:@YES]
+                           whereGroup:^(KamoQuery *group) {
+                               [[group where:@"user_id" equals:@1] orWhere:@"user_id" equals:@2];
+                           }]
+                          all];
+
+// views > 1000 OR (published = 1 AND title LIKE '%Kamo%')
+KamoQuery *featured = [[[Post query] where:@"views" op:@">" value:@1000]
+                       orWhereGroup:^(KamoQuery *group) {
+                           [[group where:@"published" equals:@YES] where:@"title" op:@"like" value:@"%Kamo%"];
+                       }];
+```
+
+Les groupes peuvent être imbriqués. Un groupe dont le block n’ajoute rien est ignoré.
+
+### Listes de valeurs
+
+`whereIn:values:` accepte n’importe quelle valeur d’un tableau, `whereNotIn:values:` les exclut, et `orWhereIn:values:` en est la forme `OR` :
+
+```objc
+NSArray<User *> *team = [[[User query] whereIn:@"id" values:@[@1, @2, @3]] all];
+NSArray<Post *> *others = [[[Post query] whereNotIn:@"user_id" values:@[@1]] all];
+```
+
+Le cas du tableau vide est géré pour vous : `whereIn:` avec `@[]` ne correspond à rien et `whereNotIn:` avec `@[]` correspond à tout. SQLite limite une requête à 32 766 paramètres (999 avant SQLite 3.32) : découpez les listes très longues.
+
+### Tester NULL
+
+```objc
+[[Post query] whereNull:@"published_at"];
+[[Post query] whereNotNull:@"published_at"];
+[[[Post query] where:@"published" equals:@NO] orWhereNull:@"published_at"];
+[[[Post query] whereNull:@"slug"] orWhereNotNull:@"body"];
+```
+
+### Conditions brutes
+
+`whereRaw:params:` et `orWhereRaw:params:` ajoutent un fragment SQL avec ses propres marqueurs `?`. Le fragment est placé entre parenthèses, si bien qu’un `OR` à l’intérieur reste confiné :
+
+```objc
+NSArray<Post *> *longTitles = [[[Post query] whereRaw:@"length(title) > ?" params:@[@40]] all];
+
+NSArray<Post *> *thisYear = [[[Post query] whereRaw:@"strftime('%Y', created_at) = ?" params:@[@"2026"]] all];
+```
+
+<Callout type="warning">Le SQL d’une condition brute n’est pas vérifié. Placez chaque valeur issue d’une requête HTTP dans `params`, jamais dans la chaîne.</Callout>
+
+## Tri, limite et offset
+
+`orderBy:` trie par ordre croissant, `orderByDesc:` par ordre décroissant, et `orderBy:direction:` prend `@"asc"` ou `@"desc"`, en majuscules ou en minuscules. Plusieurs appels ajoutent des critères de départage, dans l’ordre :
+
+```objc
+NSArray<Post *> *posts = [[[[[Post query] orderByDesc:@"created_at"] orderByDesc:@"id"] limit:10] all];
+```
+
+Trier sur une date stockée en texte ISO-8601 fonctionne, car ce format se trie dans le même ordre que les dates elles-mêmes. Ajouter `id` comme seconde clé garantit un ordre stable quand deux lignes ont le même horodatage.
+
+`limit:` et `offset:` restreignent les lignes renvoyées. `forPage:perPage:` règle les deux à partir d’un numéro de page qui commence à 1 :
+
+```objc
+[[[Post query] limit:20] offset:40];   // lignes 41 à 60
+[[Post query] forPage:3 perPage:20];   // les mêmes lignes
+```
+
+Une limite ou un offset négatif les supprime. Si vous ne définissez qu’un offset, Kamo écrit `LIMIT -1`, que SQLite comprend comme « pas de limite ».
+
+<Callout type="note">Le builder n’a ni `groupBy:` ni `having:`. Pour les rapports groupés, écrivez la requête avec [`-[KamoDatabase query:params:error:]`](/fr/docs/database#selecting-rows).</Callout>
+
+## Pagination
+
+`paginate:perPage:` exécute deux requêtes, un `COUNT(*)` et la page elle-même, puis renvoie un `KamoPaginator` :
+
+```objc title="app/Controllers/PostsController.m"
+- (id)index:(KamoContext *)ctx {
+    NSInteger page = [[ctx.request input:@"page" default:@"1"] integerValue];
+    KamoPaginator<Post *> *posts = [[[[Post query] preload:@"author"] orderByDesc:@"created_at"]
+                                    paginate:page perPage:20];
+    return [ctx view:@"posts/index" with:@{@"posts": posts}];
+}
+```
+
+Les numéros de page commencent à 1. Un `page` ou un `perPage` inférieur à 1 est traité comme 1 : un paramètre `?page=` absent ou invalide affiche la première page au lieu d’échouer. Une page au-delà de la dernière ne renvoie aucun élément, avec des totaux corrects.
+
+Un paginator a les propriétés suivantes :
+
+| Propriété | Valeur |
+|---|---|
+| `items` | Les lignes ou les modèles de cette page. |
+| `count` | Nombre d’éléments sur cette page. |
+| `total` | Nombre de lignes correspondantes, toutes pages confondues. |
+| `perPage` | Taille de page. |
+| `currentPage` | Le numéro de la page. |
+| `firstPage` | Toujours 1. |
+| `lastPage` | Numéro de la dernière page ; 1 quand il n’y a aucune ligne. |
+| `hasPages` | `YES` quand il y a plus d’une page. |
+| `hasMorePages` | `YES` quand `currentPage` est avant `lastPage`. |
+| `isEmpty` | `YES` quand cette page n’a aucun élément. |
+
+Un paginator prend en charge l’énumération rapide sur ses éléments : `for (Post *post in posts)` fonctionne directement.
+
+### Afficher la pagination dans un template
+
+Dans un [template](/fr/docs/views), parcourez `items` et construisez les liens à partir des propriétés de la page :
+
+```kamo title="resources/views/posts/index.kamo"
+@each(post in posts.items)
+  <article>
+    <h2><a href="{{ route('posts.show', { id: post.id }) }}">{{ post.title }}</a></h2>
+  </article>
+@else
+  <p>No posts yet.</p>
+@end
+
+@if(posts.hasPages)
+  <nav class="pager">
+    @if(posts.currentPage > 1)
+      <a href="?page={{ posts.currentPage - 1 }}">Newer</a>
+    @end
+    <span>Page {{ posts.currentPage }} of {{ posts.lastPage }}</span>
+    @if(posts.hasMorePages)
+      <a href="?page={{ posts.currentPage + 1 }}">Older</a>
+    @end
+  </nav>
+@end
+```
+
+### Paginer une API
+
+`KamoPaginator` adopte `KamoJSONRepresentable` : un handler peut donc le renvoyer directement. Il est envoyé en JSON, ou en property list si le client en demande une :
+
+```objc
+[router get:@"/api/posts" handler:^id(KamoContext *ctx) {
+    NSInteger page = [[ctx.request input:@"page" default:@"1"] integerValue];
+    return [[[Post query] orderByDesc:@"id"] paginate:page perPage:10];
+}];
+```
+
+```json
+{
+  "meta": { "total": 42, "perPage": 10, "currentPage": 2, "lastPage": 5, "firstPage": 1 },
+  "data": [
+    { "id": 32, "title": "Hello", "user_id": 1, "created_at": "2026-12-18T12:00:00.000Z" }
+  ]
+}
+```
+
+Les modèles de `data` sont sérialisés selon leurs [règles JSON](/fr/docs/models#serializing-models-to-json), propriétés masquées et relations préchargées comprises.
+
+<Callout type="tip">Paginez une requête dont l’ordre est stable. Sans `orderBy:`, SQLite peut renvoyer les lignes dans n’importe quel ordre, et une même ligne peut apparaître sur deux pages.</Callout>
+
+## Insérer, modifier et supprimer
+
+Les requêtes peuvent aussi écrire. Ces méthodes sont la voie rapide pour les modifications en masse ; pour un enregistrement isolé, les [modèles](/fr/docs/models#inserting-and-updating-models) sont généralement plus agréables.
+
+### Insertion
+
+`insert:` insère une ligne et renvoie son id :
+
+```objc
+NSNumber *tagId = [[KamoQuery table:@"tags"] insert:@{@"name": @"objc"}];
+```
+
+Un dictionnaire vide insère une ligne de valeurs par défaut (`INSERT ... DEFAULT VALUES`).
+
+### Mise à jour
+
+`update:` met à jour toutes les lignes qui correspondent aux conditions et renvoie le nombre de lignes modifiées. Les jointures, le tri et les limites sont ignorés :
+
+```objc
+NSInteger changed = [[[Post query] where:@"user_id" equals:@3] update:@{@"published": @NO}];
+```
+
+Dans une requête de modèle, les clés peuvent être des noms de propriétés (`publishedAt`) ou de colonnes (`published_at`). Pour mettre une colonne à `NULL`, utilisez `[NSNull null]`.
+
+### Suppression
+
+`delete` supprime toutes les lignes qui correspondent aux conditions et renvoie le nombre de lignes supprimées :
+
+```objc
+NSInteger removed = [[[KamoQuery table:@"sessions"] where:@"expires_at" op:@"<" value:[NSDate date]] delete];
+```
+
+<Callout type="warning">`update:` et `delete` sans condition s’appliquent à toute la table. `[[Post query] delete]` vide `posts`.</Callout>
+
+### Les hooks de modèle sont contournés
+
+Sur une requête de modèle, `insert:`, `update:` et `delete` écrivent directement. Ils n’exécutent pas les [hooks de modèle](/fr/docs/models#hooks), ne renseignent pas `created_at` ni `updated_at`, et ne convertissent pas les valeurs selon le type des propriétés. C’est ce qui les rend rapides, et c’est aussi pourquoi un `beforeSave` qui hache un mot de passe ne s’exécute pas pour `[[User query] update:@{@"password": ...}]`. Quand les hooks comptent, chargez les modèles et enregistrez-les un par un.
+
+## Déboguer les requêtes
+
+`SQL` et `bindings` montrent le `SELECT` que `all` exécuterait, sans l’exécuter :
+
+```objc
+KamoQuery *query = [[[KamoQuery table:@"posts"] where:@"published" equals:@YES] orderByDesc:@"created_at"];
+NSLog(@"%@", query.SQL);       // SELECT "posts".* FROM "posts" WHERE "published" = ? ORDER BY "created_at" DESC
+NSLog(@"%@", query.bindings);  // les valeurs des marqueurs : @[@YES]
+```
+
+Quand une requête échoue, la `KamoDatabaseException` levée contient le SQL dans sa raison (`reason`), et la page d’erreur de débogage l’affiche.
+
+## Identifiants et injection SQL
+
+Les valeurs sont toujours liées comme paramètres, jamais recopiées dans le SQL. Les identifiants (noms de tables et de colonnes) ne peuvent pas être liés : le builder les valide donc à la place :
+
+- Un nom se compose de lettres ASCII, de chiffres et de underscores, ne commence pas par un chiffre et fait au plus 128 caractères.
+- Les arguments de colonne acceptent `column`, `table.column`, `table.*` et `*`. `select:` accepte aussi `expression as alias`.
+- Les noms valides sont entourés de guillemets doubles dans le SQL. Tout le reste, comme `title; DROP TABLE posts` ou `(SELECT 1)`, lève `NSInvalidArgumentException` avant toute exécution.
+- Les opérateurs et les sens de tri sont vérifiés par rapport à des listes fixes.
+
+Le SQL brut n’entre donc dans une requête que par `selectRaw:`, `whereRaw:params:` et `orWhereRaw:params:`. Ne mettez jamais de données de la requête HTTP dans leurs chaînes.
+
+Un identifiant invalide lève une exception, qui devient une réponse 500 dans un handler. Quand les utilisateurs choisissent la colonne de tri, vérifiez-la d’abord par rapport à votre propre liste :
+
+```objc
+NSString *sort = [ctx.request input:@"sort" default:@"created_at"];
+if (![@[@"created_at", @"title", @"views"] containsObject:sort]) sort = @"created_at";
+NSArray<Post *> *posts = [[[Post query] orderByDesc:sort] all];
+```
+
+## Erreurs
+
+Les méthodes terminales (`all`, `first`, `count`, `exists`, `pluck:`, `paginate:perPage:`, `insert:`, `update:`, `delete`) lèvent une `KamoDatabaseException` quand SQLite rejette la requête, par exemple en cas de violation de contrainte ou de table manquante. La section [gestion des erreurs](/fr/docs/database#exceptions-from-the-query-builder-and-models) explique comment l’intercepter et lire le `NSError` sous-jacent.

@@ -1,0 +1,264 @@
+---
+title: Seeding
+description: Remplissez la base de données avec des données de démo, de test ou de référence grâce aux classes de seeder et à la commande db:seed.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Une base de données neuve est vide, et il est difficile de travailler sur une application vide. Les seeders la remplissent : un compte de démo pour se connecter, quelques articles à regarder, la liste des pays dont vos formulaires ont besoin. Chaque seeder est une petite classe avec une méthode `run:`, et `kamo db:seed` les exécute.
+
+Comme les seeders sont du code versionné dans votre dépôt, chaque développeur obtient les mêmes données après `kamo migration:fresh --seed`, et vous pouvez les reconstruire à tout moment.
+
+## Écrire des seeders
+
+Générez un seeder avec `make:seeder` :
+
+```sh
+kamo make:seeder users
+```
+
+```text
+  DONE:    create database/seeders/UserSeeder.m
+```
+
+Le nom est mis au singulier et suffixé : `users`, `user` et `UserSeeder` donnent tous `UserSeeder`. Comme une migration, un seeder est un unique fichier `.m` sans header, compilé dans l’application avec tout le reste de `database/` :
+
+```objc title="database/seeders/UserSeeder.m"
+#import <Kamo/Kamo.h>
+
+@interface UserSeeder : KamoSeeder
+@end
+
+// `kamo db:seed` runs every seeder; `kamo db:seed UserSeeder` only this one.
+@implementation UserSeeder
+
+- (void)run:(KamoDatabase *)db {
+    // [Post create:@{@"title": @"Hello"} error:NULL];
+}
+
+@end
+```
+
+`run:` reçoit la [base de données](/fr/docs/database) par défaut. Insérez les données avec les [modèles](/fr/docs/models), le [query builder](/fr/docs/query-builder) ou du SQL brut, selon ce qui est le plus pratique.
+
+### Avec les modèles
+
+Les modèles sont en général le choix le plus lisible, et ils exécutent vos hooks : un modèle `User` qui hache les mots de passe dans `beforeSave` enregistre donc un mot de passe utilisable.
+
+```objc title="database/seeders/UserSeeder.m"
+#import <Kamo/Kamo.h>
+#import "app/Models/User.h"
+#import "app/Models/Post.h"
+
+@interface UserSeeder : KamoSeeder
+@end
+
+@implementation UserSeeder
+
+- (void)run:(KamoDatabase *)db {
+    NSError *error = nil;
+    User *ada = [User create:@{@"name": @"Ada", @"email": @"ada@example.com", @"password": @"password123"}
+                       error:&error];
+    if (!ada) [NSException raise:NSGenericException format:@"%@", error.localizedDescription];
+
+    for (NSInteger i = 1; i <= 3; i++) {
+        Post *post = [[Post alloc] initWithAttributes:@{
+            @"title": [NSString stringWithFormat:@"Post %ld", (long)i],
+            @"body": @"Lorem ipsum dolor sit amet.",
+        }];
+        post.userId = ada.id;   // pas fillable : on l’affecte directement
+        if (![post save:&error]) [NSException raise:NSGenericException format:@"%@", error.localizedDescription];
+    }
+}
+
+@end
+```
+
+Les imports utilisent la racine du projet comme chemin d’inclusion : `"app/Models/User.h"` fonctionne donc depuis n’importe quel dossier.
+
+### Avec des requêtes brutes
+
+Pour les données de référence, le query builder ou le SQL brut est plus court et contourne les hooks des modèles :
+
+```objc title="database/seeders/CountrySeeder.m"
+#import <Kamo/Kamo.h>
+
+@interface CountrySeeder : KamoSeeder
+@end
+
+@implementation CountrySeeder
+
+- (void)run:(KamoDatabase *)db {
+    NSDictionary *countries = @{@"FR": @"France", @"DE": @"Germany", @"JP": @"Japan"};
+    for (NSString *code in countries) {
+        [[KamoQuery table:@"countries"] insert:@{@"code": code, @"name": countries[code]}];
+    }
+}
+
+@end
+```
+
+### Signaler les échecs
+
+`run:` ne renvoie rien. Pour signaler un échec, levez une exception. Le query builder lève déjà une exception quand une instruction échoue ; les méthodes des modèles renvoient `NO` ou `nil` avec une `NSError` : vérifiez-les et levez vous-même l’exception, comme dans les exemples ci-dessus.
+
+Chaque seeder s’exécute dans sa propre transaction. S’il lève une exception, tout ce qu’il a inséré est annulé ; la commande s’arrête, affiche l’erreur et se termine avec le statut 1 :
+
+```text
+  INFO  Seeding database.
+
+  CountrySeeder ..................................................... 3ms DONE
+  UserSeeder ........................................................ 1ms FAIL
+
+  ERROR  UserSeeder: UNIQUE constraint failed: users.email
+```
+
+Les seeders exécutés avant lui conservent leurs données.
+
+## Exécuter les seeders
+
+`db:seed` exécute tous les seeders, dans l’ordre des noms de classe :
+
+```sh
+kamo db:seed
+```
+
+```text
+  INFO  Seeding database.
+
+  CountrySeeder ..................................................... 3ms DONE
+  UserSeeder ........................................................ 0ms DONE
+```
+
+Nommez une ou plusieurs classes pour n’exécuter qu’elles, dans l’ordre indiqué :
+
+```sh
+kamo db:seed UserSeeder
+kamo db:seed CountrySeeder UserSeeder
+```
+
+Un nom inconnu arrête la commande avec `ERROR  No seeder named ...` avant que quoi que ce soit ne s’exécute.
+
+Pour reconstruire la base de zéro et la remplir en une seule étape, utilisez [`migration:fresh`](/fr/docs/migrations#rebuilding-the-database) avec `--seed` :
+
+```sh
+kamo migration:fresh --seed
+```
+
+### Maîtriser l’ordre
+
+Les seeders s’exécutent dans l’ordre alphabétique de leurs noms de classe, ce qui correspond rarement à l’ordre dont vos données ont besoin : les articles ont besoin que leurs utilisateurs existent d’abord. Deux façons de s’en sortir :
+
+- Nommer les seeders pour qu’ils se trient correctement, par exemple `S1UserSeeder`, `S2PostSeeder`.
+- Ou garder un seul point d’entrée qui appelle les autres dans l’ordre, et l’exécuter par son nom. Un seeder est un objet ordinaire : en appeler un autre se résume à un appel de méthode.
+
+```objc title="database/seeders/DatabaseSeeder.m"
+#import <Kamo/Kamo.h>
+
+@interface UserSeeder : KamoSeeder
+@end
+
+@interface PostSeeder : KamoSeeder
+@end
+
+@interface DatabaseSeeder : KamoSeeder
+@end
+
+@implementation DatabaseSeeder
+
+- (void)run:(KamoDatabase *)db {
+    [[UserSeeder new] run:db];
+    [[PostSeeder new] run:db];
+}
+
+@end
+```
+
+```sh
+kamo db:seed DatabaseSeeder
+```
+
+Les seeders n’ont pas de header : redéclarez donc l’`@interface` de ceux que vous appelez, comme ci-dessus. Appelés ainsi, les seeders s’exécutent tous dans la transaction de `DatabaseSeeder` : un seul échec annule tout.
+
+<Callout type="warning">Un simple `kamo db:seed` (et `migration:fresh --seed`) exécute quand même tous les seeders, y compris `UserSeeder` et `PostSeeder` une seconde fois après `DatabaseSeeder`. Lancez toujours le seeding par nom, ou rendez les seeders [idempotents](#writing-idempotent-seeders).</Callout>
+
+## Écrire des seeders idempotents
+
+Un seeder qui peut s’exécuter deux fois sans créer de doublons ni échouer sur une contrainte d’unicité est bien plus agréable au quotidien : vous pouvez lancer `db:seed` après avoir récupéré de nouveaux seeders sans effacer vos données. La technique habituelle consiste à vérifier avant d’insérer :
+
+```objc title="database/seeders/DemoSeeder.m"
+#import <Kamo/Kamo.h>
+#import "app/Models/Post.h"
+#import "app/Models/User.h"
+
+@interface DemoSeeder : KamoSeeder
+@end
+
+// Un compte de démo (demo@example.com / password123) avec quelques articles.
+// Une seconde exécution ne fait rien.
+@implementation DemoSeeder
+
+- (void)run:(KamoDatabase *)db {
+    if ([User findBy:@"email" value:@"demo@example.com"]) return;
+
+    NSError *error = nil;
+    User *demo = [User create:@{@"name": @"Demo", @"email": @"demo@example.com", @"password": @"password123"}
+                        error:&error];
+    if (!demo) [NSException raise:NSGenericException format:@"%@", error.localizedDescription];
+
+    NSArray *posts = @[
+        @[@"Hello, Kamo", @"This blog is a Kamo application."],
+        @[@"Edge-like templates", @"Pages are .kamo templates with layouts, partials and components."],
+    ];
+    for (NSArray *post in posts) {
+        Post *row = [[Post alloc] initWithAttributes:@{@"title": post[0], @"body": post[1]}];
+        row.userId = demo.id;
+        if (![row save:&error]) [NSException raise:NSGenericException format:@"%@", error.localizedDescription];
+    }
+}
+
+@end
+```
+
+Pour les données de référence, l’`INSERT OR IGNORE` de SQLite ignore les lignes qui violeraient une contrainte d’unicité, et `INSERT ... ON CONFLICT DO UPDATE` les met à jour à la place :
+
+```objc
+- (void)run:(KamoDatabase *)db {
+    NSDictionary *countries = @{@"FR": @"France", @"DE": @"Germany", @"JP": @"Japan"};
+    for (NSString *code in countries) {
+        NSError *error = nil;
+        BOOL ok = [db execute:@"INSERT INTO countries (code, name) VALUES (?, ?) "
+                               "ON CONFLICT (code) DO UPDATE SET name = excluded.name"
+                       params:@[code, countries[code]]
+                        error:&error];
+        if (!ok) [NSException raise:NSGenericException format:@"%@", error.localizedDescription];
+    }
+}
+```
+
+`ON CONFLICT (code)` nécessite un index ou une contrainte d’unicité sur `code`.
+
+## Seeding en production
+
+`db:seed` n’a aucun garde-fou en production : la commande s’exécute partout où vous l’appelez. C’est utile pour les données de référence dont une base de production a besoin, et dangereux pour les comptes de démo aux mots de passe connus. Séparez les deux, et lancez le seeding de production par nom :
+
+```sh
+KAMO_ENV=production ./build/release/blog db:seed CountrySeeder
+```
+
+`migration:fresh --seed` supprime d’abord toutes les tables : en production, la commande refuse donc de s’exécuter sans `--force`.
+
+## Exécuter les seeders depuis le code
+
+La commande utilise deux méthodes de classe de `KamoSeeder`, que vous pouvez appeler vous-même, par exemple pour remplir une base de test :
+
+```objc
+NSError *error = nil;
+NSArray<Class> *all = [KamoSeeder discoverSeeders];   // tous les seeders liés, par nom de classe
+NSArray<NSString *> *ran = [KamoSeeder runSeeders:all
+                                         database:[KamoDatabase defaultDatabase]
+                                            error:&error];
+if (!ran) NSLog(@"seeding failed: %@", error.localizedDescription);
+```
+
+`runSeeders:database:error:` exécute les classes dans l’ordre donné, chacune dans une transaction, s’arrête à la première exception et renvoie les noms exécutés, ou `nil` avec une erreur de code `KamoDatabaseErrorException`.

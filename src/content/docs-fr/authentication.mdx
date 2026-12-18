@@ -1,0 +1,436 @@
+---
+title: Authentification
+description: Connectez les utilisateurs par session ou par jeton Bearer, protégez vos routes et délivrez des jetons d’API.
+---
+
+import Callout from '../../components/Callout.astro';
+
+À chaque requête, l’authentification de Kamo répond à une seule question : qui l’envoie ? Elle fournit deux guards qui y répondent chacun à leur manière :
+
+- Le **guard de session** mémorise l’utilisateur connecté dans la [session](/fr/docs/sessions). C’est celui des navigateurs : l’utilisateur remplit une fois le formulaire de connexion et reste connecté.
+- Le **guard de jeton** lit un en-tête `Authorization: Bearer`. C’est celui des clients d’API, des scripts et des applications mobiles. Les jetons sont aléatoires, stockés sous forme de hachés SHA-256, et peuvent expirer ou être révoqués.
+
+Kamo ne gère pas votre table d’utilisateurs. Vous lui indiquez comment trouver un utilisateur et lire le haché de son mot de passe, à l’aide d’un petit *user provider*, et il s’occupe du reste : vérification des mots de passe, gestion de la session, jetons, redirections.
+
+## Mise en place
+
+Les applications créées avec `kamo new` sont déjà configurées. L’authentification se met en place dans `start/kernel.m` :
+
+```objc title="start/kernel.m"
+#import <Kamo/Kamo.h>
+#import "app/Models/User.h"
+
+void KamoRegisterMiddleware(KamoApplication *app) {
+    [app use:[KamoRequestLoggerMiddleware new]];
+    [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
+    [app use:[KamoMethodSpoofingMiddleware new]];
+    [app use:[KamoShieldMiddleware middleware]];
+    [app use:[KamoSessionMiddleware middleware]];
+    [app use:[KamoCSRFMiddleware middleware]];
+
+    // ctx.auth : identifie l’utilisateur connecté via la session ou un jeton Bearer.
+    KamoBlockUserProvider *users = [KamoBlockUserProvider
+        providerWithFindById:^id(id identifier) { return [User find:identifier]; }
+                   findByUID:^id(NSString *email) { return [User findBy:@"email" value:email]; }];
+    [app use:[KamoAuthMiddleware middlewareWithProvider:users]];
+
+    // Middlewares nommés, pour les routes et les groupes.
+    [app registerMiddleware:[KamoRequireAuthMiddleware middleware] named:@"auth"];
+    [app registerMiddleware:[KamoGuestMiddleware middleware] named:@"guest"];
+}
+```
+
+Trois middlewares interviennent, chacun avec son rôle :
+
+| Middleware | Enregistré comme | Rôle |
+| --- | --- | --- |
+| `KamoAuthMiddleware` | global (`use:`) | Crée `ctx.auth` et identifie l’utilisateur. Ne rejette jamais une requête. |
+| `KamoRequireAuthMiddleware` | nommé `auth` | Ne laisse passer que les requêtes authentifiées. |
+| `KamoGuestMiddleware` | nommé `guest` | Ne laisse passer que les requêtes anonymes (pages de connexion et d’inscription). |
+
+L’ordre compte : le middleware de session doit s’exécuter avant `KamoAuthMiddleware`, et `KamoAuthMiddleware` doit être global pour que `ctx.auth` existe quand les middlewares nommés s’exécutent. Utiliser `auth` ou `guest` sans lui lève une exception qui le signale.
+
+## Préparer votre modèle User
+
+Un utilisateur est n’importe quel objet qui adopte `KamoAuthenticatable`. Ce protocole a deux méthodes : l’identifiant stocké dans la session, et le haché du mot de passe.
+
+```objc title="app/Models/User.h"
+@interface User : KamoModel <KamoAuthenticatable>
+@property (nonatomic, strong, nullable) NSNumber *id;
+@property (nonatomic, copy, nullable) NSString *name;
+@property (nonatomic, copy, nullable) NSString *email;
+/// Toujours stocké haché : -beforeSave hache un mot de passe en clair.
+@property (nonatomic, copy, nullable) NSString *password;
+@property (nonatomic, strong, nullable) NSDate *createdAt;
+@property (nonatomic, strong, nullable) NSDate *updatedAt;
+@end
+```
+
+```objc title="app/Models/User.m"
+@implementation User
+
++ (NSArray<NSString *> *)fillable {
+    return @[@"name", @"email", @"password"];
+}
+
+// Jamais renvoyés par l’API.
++ (NSArray<NSString *> *)hidden {
+    return @[@"email", @"password"];
+}
+
+- (void)beforeSave {
+    if ([self isDirty:@"password"] && self.password && ![self.password hasPrefix:@"$pbkdf2"]) {
+        self.password = [[KamoHash sharedHasher] hash:self.password];
+    }
+}
+
+#pragma mark KamoAuthenticatable
+
+- (id)identifier {
+    return self.id;
+}
+
+- (NSString *)passwordHash {
+    return self.password;
+}
+
+@end
+```
+
+Grâce au hook `beforeSave`, vous pouvez affecter un mot de passe en clair sans jamais risquer de le stocker tel quel. `identifier` doit renvoyer un `NSString` ou un `NSNumber`, puisqu’il est stocké dans la session. `passwordHash` peut renvoyer `nil` pour les utilisateurs qui ne peuvent pas se connecter avec un mot de passe. Le format du haché est décrit dans [Hachage et chiffrement](/fr/docs/hashing-encryption#hashing-passwords).
+
+La table des utilisateurs n’a besoin que d’un id, d’une colonne d’identifiant de connexion unique et d’une colonne `password`. La migration générée par `kamo new` les contient.
+
+## User providers
+
+Le provider indique à Kamo comment trouver les utilisateurs. `KamoBlockUserProvider` en construit un à partir de deux blocks, ce qui suffit à la plupart des applications :
+
+```objc
+KamoBlockUserProvider *users = [KamoBlockUserProvider
+    providerWithFindById:^id(id identifier) { return [User find:identifier]; }
+               findByUID:^id(NSString *email) { return [User findBy:@"email" value:email.lowercaseString]; }];
+```
+
+- `findById` reçoit l’identifiant stocké dans la session ou dans un jeton, et renvoie l’utilisateur ou `nil`.
+- `findByUID` reçoit ce que l’utilisateur a saisi dans le formulaire de connexion (un e-mail, un nom d’utilisateur…) et renvoie l’utilisateur ou `nil`. Normalisez cette valeur comme vous le faites à l’inscription ; ici, les e-mails sont stockés en minuscules.
+
+Le provider accepte aussi des blocks facultatifs pour les [jetons d’API](#api-tokens), et un autre pour mettre à jour les hachés de mots de passe :
+
+| Propriété (block) | Sert à |
+| --- | --- |
+| `findAccessToken` | Retrouver un jeton stocké à partir de son haché (guard de jeton). |
+| `saveAccessToken` | Stocker un nouveau jeton. |
+| `deleteAccessToken` | Révoquer un jeton, et supprimer les jetons expirés. |
+| `updatePasswordHash` | Enregistrer un mot de passe re-haché après une connexion réussie, quand le haché stocké utilise d’anciens paramètres. |
+
+```objc
+users.updatePasswordHash = ^(id<KamoAuthenticatable> user, NSString *passwordHash) {
+    User *model = (User *)user;
+    model.password = passwordHash;
+    [model save:NULL];
+};
+```
+
+Si vous préférez une classe, adoptez plutôt le protocole `KamoUserProvider`. Ses méthodes obligatoires sont `findUserById:` et `findUserByUID:` ; les méthodes liées aux jetons et au re-hachage (`findAccessTokenByHash:`, `saveAccessToken:error:`, `deleteAccessTokenWithHash:`, `updatePasswordHash:forUser:`) sont facultatives. Dans les deux cas, un seul provider sert toutes les requêtes : il doit donc être thread-safe.
+
+## Connexion
+
+### Tenter une connexion
+
+`attemptWithUID:password:` cherche l’utilisateur, vérifie le mot de passe et le connecte. Elle renvoie l’utilisateur, ou `nil` si les identifiants sont incorrects :
+
+```objc title="app/Controllers/AuthController.m"
+/// POST /login
+- (id)login:(KamoContext *)ctx {
+    NSDictionary *data = [ctx validate:[LoginValidator schema]];
+    if (![ctx.auth attemptWithUID:data[@"email"] password:data[@"password"]]) {
+        [ctx.session flash:@"error" value:@"Wrong email or password."];
+        [ctx.session flashOnly:@[@"email"]];
+        [ctx redirectToRoute:@"login" params:nil];
+        return nil;
+    }
+    // Retour à la page qui a demandé la connexion, s’il y en a une.
+    [ctx.response redirect:[ctx.auth pullIntendedURL:@"/"]];
+    return nil;
+}
+```
+
+En coulisses, plusieurs choses se passent :
+
+- Le mot de passe est vérifié en temps constant. Quand l’utilisateur n’existe pas, Kamo calcule quand même un haché complet sur une valeur factice : le temps de réponse ne révèle donc pas quels e-mails ont un compte.
+- En cas de succès, l’id de session est régénéré avant que l’id de l’utilisateur y soit stocké, ce qui empêche la fixation de session.
+- Si le haché stocké a été calculé avec moins d’itérations que le réglage actuel, et que le provider implémente `updatePasswordHash`, le mot de passe est re-haché et enregistré.
+
+Affichez le même message d’erreur pour un e-mail inconnu et pour un mauvais mot de passe, comme ci-dessus, pour que le formulaire ne révèle pas non plus quels comptes existent.
+
+`verifyCredentialsWithUID:password:` fait les mêmes vérifications sans connecter l’utilisateur. C’est ce qu’il vous faut pour délivrer un jeton d’API, ou pour redemander le mot de passe avant une action sensible.
+
+### Connecter un utilisateur connu
+
+Après une inscription, ou une connexion passée par un autre canal, connectez directement l’utilisateur :
+
+```objc
+/// POST /register
+- (id)createAccount:(KamoContext *)ctx {
+    NSDictionary *data = [ctx validate:[RegisterValidator schema]];
+    NSError *error = nil;
+    User *user = [User create:data error:&error];
+    if (!user) KamoAbort(500, error.localizedDescription);
+
+    [ctx.auth login:user];
+    [ctx.session flash:@"notification" value:[NSString stringWithFormat:@"Welcome, %@!", user.name]];
+    [ctx redirectToRoute:@"home" params:nil];
+    return nil;
+}
+```
+
+`login:` régénère lui aussi l’id de session. Il lève une exception si les sessions ne sont pas activées.
+
+### Déconnexion
+
+```objc
+/// POST /logout
+- (id)logout:(KamoContext *)ctx {
+    [ctx.auth logout];
+    [ctx.session flash:@"notification" value:@"See you soon."];
+    [ctx redirectToRoute:@"home" params:nil];
+    return nil;
+}
+```
+
+`logout` retire de la session l’id de l’utilisateur (et l’éventuelle URL prévue), puis régénère l’id de session. Les autres valeurs de la session sont conservées. Utilisez une route `POST` pour la déconnexion, protégée contre le CSRF, pour qu’un autre site ne puisse pas déconnecter vos utilisateurs avec un simple lien.
+
+## Accéder à l’utilisateur authentifié
+
+`ctx.auth` est disponible dans tous les handlers dès que `KamoAuthMiddleware` s’est exécuté :
+
+```objc
+if (ctx.auth.isAuthenticated) {
+    User *user = (User *)ctx.auth.user;
+    NSLog(@"%@ is here, via the %@ guard", user.name, ctx.auth.guard);
+}
+```
+
+| Propriété ou méthode | Valeur |
+| --- | --- |
+| `user` | L’utilisateur, ou `nil`. Typé `id<KamoAuthenticatable>` : castez-le vers votre modèle. |
+| `isAuthenticated` | `YES` quand il y a un utilisateur. |
+| `guard` | `KamoAuthGuardSession` (`@"session"`) ou `KamoAuthGuardToken` (`@"token"`). |
+| `currentAccessToken` | Le `KamoAccessToken` qui a authentifié la requête (guard de jeton uniquement). |
+| `check` | Exécute les guards une fois (le résultat est mis en cache) et renvoie l’utilisateur. `user` l’appelle pour vous. |
+
+Si l’utilisateur stocké dans la session a été supprimé entre-temps, l’id périmé est retiré et la requête est traitée comme anonyme.
+
+## Protéger les routes
+
+Attachez les middlewares nommés aux routes ou aux groupes :
+
+```objc title="start/routes.m"
+// Uniquement pour les visiteurs non connectés.
+[[router group:^{
+    [[router get:@"/login" action:@"AuthController#loginForm"] as:@"login"];
+    [[router post:@"/login" action:@"AuthController#login"] as:@"login.store"];
+}] middleware:@[@"guest"]];
+
+// Uniquement pour les utilisateurs connectés.
+[[[router post:@"/logout" action:@"AuthController#logout"] as:@"logout"] middleware:@[@"auth"]];
+[[[router resource:@"posts" controller:@"PostsController"]
+    only:@[@"create", @"store", @"edit", @"update", @"destroy"]]
+    middleware:@[@"auth"]];
+```
+
+### Ce qui arrive aux requêtes anonymes
+
+`auth` ne répond pas de la même façon selon le client :
+
+| Requête | Réponse |
+| --- | --- |
+| Un navigateur | Redirection `302` vers `/login`. Pour les requêtes `GET` et `HEAD`, l’URL est enregistrée comme [URL prévue](#redirecting-to-the-intended-url). |
+| Un client d’API (`Accept` qui préfère le JSON, `X-Requested-With: XMLHttpRequest`, ou n’importe quel en-tête `Authorization`) | `401` avec `{"error": "Unauthenticated"}` et `WWW-Authenticate: Bearer`. |
+
+`guest` redirige les navigateurs connectés vers `/`, et répond `403` avec `{"error": "Already authenticated"}` aux clients d’API.
+
+<Callout type="tip">
+Un client d’API qui n’envoie ni jeton ni `Accept: application/json` est traité comme un navigateur et reçoit une redirection. Faites envoyer l’en-tête `Accept` par vos clients d’API.
+</Callout>
+
+### Changer les chemins et les guards
+
+Si les valeurs par défaut ne vous conviennent pas, enregistrez des instances configurées autrement :
+
+```objc title="start/kernel.m"
+[app registerMiddleware:[KamoRequireAuthMiddleware middlewareWithLoginPath:@"/account/login"] named:@"auth"];
+[app registerMiddleware:[KamoGuestMiddleware middlewareWithRedirectPath:@"/dashboard"] named:@"guest"];
+
+// Routes d’API qui n’acceptent que les jetons Bearer, jamais le cookie de session.
+KamoRequireAuthMiddleware *tokenOnly = [KamoRequireAuthMiddleware middleware];
+tokenOnly.guards = @[KamoAuthGuardToken];
+[app registerMiddleware:tokenOnly named:@"auth.token"];
+```
+
+Sur `KamoRequireAuthMiddleware`, `guards` limite les guards acceptés (`nil`, la valeur par défaut, les accepte tous). Pour désactiver un guard dans toute l’application, réglez plutôt `guards` sur `KamoAuthMiddleware`. Ses autres réglages sont `sessionKey` (la clé de session qui contient l’id de l’utilisateur, `auth_user_id` par défaut) et `hasher` (`[KamoHash sharedHasher]` par défaut).
+
+### Rediriger vers l’URL prévue
+
+Quand `auth` envoie un navigateur vers la page de connexion, il mémorise la page que l’utilisateur essayait d’ouvrir. Une fois la connexion réussie, renvoyez-le là-bas :
+
+```objc
+[ctx.response redirect:[ctx.auth pullIntendedURL:@"/dashboard"]];
+```
+
+`pullIntendedURL:` renvoie l’URL enregistrée et la retire de la session, ou renvoie la valeur de repli s’il n’y en a pas. Seuls les chemins locaux sont renvoyés : une valeur comme `//evil.com` est ignorée au profit de la valeur de repli, si bien que le paramètre ne peut pas servir de redirection ouverte.
+
+## Jetons d’API
+
+Les jetons Bearer permettent aux clients autres que les navigateurs de s’authentifier. Un jeton se compose de `kamo_` suivi de 43 caractères aléatoires. Kamo ne stocke jamais que son haché SHA-256 : la valeur en clair n’est affichée qu’une fois, à la création, et une fuite de la base de données ne divulgue aucun jeton utilisable.
+
+Les clients l’envoient à chaque requête :
+
+```text
+Authorization: Bearer kamo_3q2hX...
+```
+
+<Callout type="note">
+Une requête qui porte un en-tête `Authorization: Bearer` est authentifiée uniquement par le guard de jeton. Elle ne se rabat jamais sur le cookie de session, même si le jeton est invalide. Les requêtes Bearer sont aussi exemptées des [vérifications CSRF](/fr/docs/csrf), puisque les navigateurs ne peuvent pas ajouter cet en-tête à une requête cross-site.
+</Callout>
+
+### Stocker les jetons
+
+Les jetons ont besoin d’une table. Une migration comme celle-ci convient :
+
+```objc title="database/migrations/Migration_20261218120200_CreateAccessTokens.m"
+- (void)up:(KamoSchemaBuilder *)schema {
+    [schema createTable:@"access_tokens" with:^(KamoTableBuilder *table) {
+        [table increments:@"id"];
+        [[[[table integer:@"user_id"] references:@"users.id"] onDelete:@"cascade"] index];
+        [[table string:@"token_hash"] unique];
+        [[table string:@"name"] nullable];
+        [[table datetime:@"expires_at"] nullable];
+        [table timestamps];
+    }];
+}
+```
+
+Puis un modèle qui fait la conversion entre ses lignes et `KamoAccessToken` :
+
+```objc title="app/Models/AccessToken.m"
+@implementation AccessToken
+
++ (KamoAccessToken *)findByHash:(NSString *)tokenHash {
+    AccessToken *row = [self findBy:@"token_hash" value:tokenHash];
+    if (!row) return nil;
+    return [[KamoAccessToken alloc] initWithHash:row.tokenHash
+                                  userIdentifier:row.userId
+                                            name:row.name
+                                       expiresAt:row.expiresAt];
+}
+
++ (BOOL)saveToken:(KamoAccessToken *)token {
+    AccessToken *row = [AccessToken new];
+    row.tokenHash = token.tokenHash;
+    row.userId = token.userIdentifier;
+    row.name = token.name;
+    row.expiresAt = token.expiresAt;
+    return [row save:NULL];
+}
+
++ (void)deleteByHash:(NSString *)tokenHash {
+    [[[self query] where:@"token_hash" equals:tokenHash] delete];
+}
+
+@end
+```
+
+Et enfin les trois blocks de jetons sur le provider :
+
+```objc title="start/kernel.m"
+users.findAccessToken = ^KamoAccessToken *(NSString *tokenHash) { return [AccessToken findByHash:tokenHash]; };
+users.saveAccessToken = ^BOOL(KamoAccessToken *token) { return [AccessToken saveToken:token]; };
+users.deleteAccessToken = ^(NSString *tokenHash) { [AccessToken deleteByHash:tokenHash]; };
+```
+
+`findAccessToken` doit renvoyer le jeton stocké, qu’il ait expiré ou non : Kamo rejette lui-même les jetons expirés, et les supprime via `deleteAccessToken`.
+
+### Délivrer des jetons
+
+Un endpoint de jetons typique vérifie les identifiants sans connecter l’utilisateur, puis crée un jeton :
+
+```objc title="app/Controllers/ApiTokensController.m"
+/// POST /api/tokens {"email", "password"} -> {"token": "kamo_..."}
+- (id)store:(KamoContext *)ctx {
+    NSDictionary *data = [ctx validate:[LoginValidator schema]];
+    id<KamoAuthenticatable> user = [ctx.auth verifyCredentialsWithUID:data[@"email"] password:data[@"password"]];
+    if (!user) KamoAbort(401, @"Wrong email or password");
+
+    NSError *error = nil;
+    KamoAccessToken *token = [ctx.auth createAccessTokenForUser:user name:@"api" lifetime:30 * 24 * 3600 error:&error];
+    if (!token) KamoAbort(500, error.localizedDescription);
+
+    [ctx.response status:201];
+    return @{@"type": @"bearer", @"token": token.value, @"expires_at": token.expiresAt};
+}
+```
+
+`createAccessTokenForUser:name:lifetime:error:` génère la valeur, enregistre le haché via le provider et renvoie un `KamoAccessToken`. Sa propriété `value` ne contient le jeton en clair que sur l’objet renvoyé ici : transmettez-le au client tout de suite, car il est impossible de le récupérer plus tard. Une `lifetime` de `0` ou moins signifie que le jeton n’expire jamais. Sans block `saveAccessToken`, la méthode renvoie `nil` avec une erreur `KamoSecurityErrorMissingProvider`.
+
+| Propriété de `KamoAccessToken` | Signification |
+| --- | --- |
+| `value` | Le jeton en clair, uniquement juste après sa création. |
+| `tokenHash` | SHA-256 de la valeur, en hexadécimal minuscule : la seule chose à stocker. |
+| `userIdentifier` | L’identifiant du propriétaire. |
+| `name` | Un libellé de votre choix (`"cli"`, `"ci"`, un nom d’appareil). |
+| `expiresAt` / `isExpired` | Date d’expiration, `nil` s’il n’y en a pas. |
+
+`+[KamoAccessToken hashForTokenValue:]` calcule le haché d’une valeur, si vous devez rechercher des jetons vous-même.
+
+### Révoquer des jetons
+
+`revokeCurrentAccessToken` supprime le jeton qui a authentifié la requête en cours : c’est ainsi que fonctionne une « déconnexion » d’API :
+
+```objc
+/// DELETE /api/tokens/current
+- (id)destroy:(KamoContext *)ctx {
+    [ctx.auth revokeCurrentAccessToken];
+    [ctx.response noContent];
+    return nil;
+}
+```
+
+Pour révoquer d’autres jetons, par exemple tous ceux d’un utilisateur après un changement de mot de passe, supprimez les lignes avec votre propre modèle :
+
+```objc
+[[[AccessToken query] where:@"user_id" equals:user.id] delete];
+```
+
+## L’authentification dans les vues
+
+Le middleware d’authentification partage deux variables avec toutes les vues rendues via `[ctx view:]` :
+
+| Variable | Valeur |
+| --- | --- |
+| `auth` | L’objet `KamoAuth`. |
+| `user` | L’utilisateur connecté. Absente quand personne n’est connecté. |
+
+```kamo title="resources/views/partials/nav.kamo"
+@if(user)
+  <span>{{ user.name }}</span>
+  <form method="POST" action="{{ route('logout') }}">
+    {{ csrfField }}
+    <button>Log out</button>
+  </form>
+@else
+  <a href="{{ route('login') }}">Log in</a>
+  <a href="{{ route('register') }}">Register</a>
+@end
+```
+
+Dans une page [KamoHTML](/fr/docs/kamo-html), passez l’utilisateur (ou le contexte) à votre fonction et écrivez de l’Objective-C classique.
+
+## Limites
+
+Kamo s’occupe de l’identification et de la mécanique des sessions et des jetons. Il ne fournit pas :
+
+- de cookie « se souvenir de moi » : une connexion dure aussi longtemps que la session (`SESSION_MAX_AGE`, glissant) ;
+- de limitation des tentatives de connexion : protégez vos endpoints de connexion et de jetons avec un rate limiter, par exemple dans un reverse proxy ;
+- de réinitialisation du mot de passe, de vérification d’e-mail ni d’authentification à deux facteurs : [`KamoEncrypter`](/fr/docs/hashing-encryption#signing-values) et [`KamoCrypto`](/fr/docs/hashing-encryption#random-tokens-and-hashes) vous donnent les briques pour des liens signés et des codes à usage unique ;
+- d’autorisation (rôles, policies) : vérifiez les permissions dans vos contrôleurs ou dans un middleware à vous.

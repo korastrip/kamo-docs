@@ -1,0 +1,594 @@
+---
+title: Validation
+description: Décrivez les données attendues avec des schémas KamoV et récupérez des données propres et typées, ou des erreurs claires.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Chaque requête apporte des données non fiables. Kamo les valide avec des schémas dans l’esprit de VineJS : vous décrivez une fois la forme attendue, et la validation renvoie des **données propres** (sans espaces superflus, converties dans le bon type, limitées aux clés déclarées) ou une liste d’erreurs, chacune avec un champ, une règle et un message.
+
+```objc
+KamoObjectSchema *schema = KamoV.object(@{
+    @"email":    KamoV.string.trim.toLowerCase.email.maxLength(255),
+    @"password": KamoV.string.minLength(8).confirmed,
+    @"age":      KamoV.number.integer.min(18).optional,
+});
+
+NSDictionary *data = [ctx validate:schema];
+```
+
+Dans un contrôleur, `[ctx validate:]` suffit. Si les données sont invalides, il interrompt la requête et répond à votre place : un `422` avec les erreurs pour les clients d’API, ou une redirection vers le formulaire avec les erreurs et les anciennes saisies pour les navigateurs.
+
+## Démarrage rapide
+
+Générez une classe de validateur, qui contient un schéma construit une seule fois :
+
+```sh
+kamo make:validator CreatePost
+```
+
+```objc title="app/Validators/CreatePostValidator.m"
+#import "CreatePostValidator.h"
+
+@implementation CreatePostValidator
+
++ (KamoObjectSchema *)schema {
+    static KamoObjectSchema *schema;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        schema = KamoV.object(@{
+            @"title": KamoV.string.trim.minLength(3).maxLength(120),
+            @"body":  KamoV.string.trim.minLength(10).maxLength(20000),
+        });
+    });
+    return schema;
+}
+
+@end
+```
+
+Utilisez-la dans l’action du contrôleur :
+
+```objc title="app/Controllers/PostsController.m"
+- (id)store:(KamoContext *)ctx {
+    NSDictionary *data = [ctx validate:[CreatePostValidator schema]];
+
+    Post *post = [[Post alloc] initWithAttributes:data];
+    post.userId = ((User *)ctx.auth.user).id;
+    [post save:NULL];
+
+    [ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];
+    return nil;
+}
+```
+
+Puis affichez les erreurs dans le formulaire :
+
+```kamo title="resources/views/posts/create.kamo"
+<form method="POST" action="{{ route('posts.store') }}">
+  {{ csrfField }}
+  <input name="title" value="{{ old('title') }}">
+  @error('title')
+    <p class="text-sm text-red-600">{{ $message }}</p>
+  @end
+  <textarea name="body">{{ old('body') }}</textarea>
+  @error('body')
+    <p class="text-sm text-red-600">{{ $message }}</p>
+  @end
+  <button>Publish</button>
+</form>
+```
+
+La suite de cette page détaille chacun de ces éléments.
+
+## Définir des schémas
+
+`KamoV` est la fabrique de schémas. Le schéma d’un formulaire complet est un schéma d’objet dont les clés sont les noms des champs :
+
+```objc
+KamoObjectSchema *schema = KamoV.object(@{
+    @"email":    KamoV.string.trim.toLowerCase.email.maxLength(255),
+    @"password": KamoV.string.minLength(8).confirmed,
+    @"age":      KamoV.number.integer.min(18).optional,
+    @"role":     KamoV.enumOf(@[@"admin", @"editor"]).defaultTo(@"editor"),
+    @"terms":    KamoV.boolean.accepted,
+    @"tags":     KamoV.array(KamoV.string.trim.maxLength(20)).distinct.optional,
+    @"address":  KamoV.object(@{
+        @"city": KamoV.string.trim,
+        @"zip":  KamoV.string.regex(@"^[0-9]{5}$"),
+    }),
+});
+```
+
+`[KamoSchema object:@{...}]` équivaut à `KamoV.object(@{...})`.
+
+Chaque modificateur renvoie un **nouveau** schéma et laisse le receveur intact. Les schémas sont immuables : vous pouvez en construire un une seule fois, le garder dans une variable `static` et l’utiliser depuis autant de threads que vous voulez. C’est le rôle du `dispatch_once` dans les classes de validateur : construire un schéma ne coûte pas cher, mais rien ne justifie de le refaire à chaque requête.
+
+<Callout type="tip">
+Comme les modificateurs renvoient de nouveaux schémas, vous pouvez partager une base et la spécialiser : `KamoStringSchema *name = KamoV.string.trim.maxLength(100);` puis `name.minLength(2)` dans un schéma et `name.optional` dans un autre.
+</Callout>
+
+### Types
+
+| Type | Accepte | Sortie |
+| --- | --- | --- |
+| `KamoV.string` | `NSString` uniquement (les nombres et les booléens échouent) | `NSString` |
+| `KamoV.number` | `NSNumber` (sauf les booléens), chaînes numériques comme `"42"`, `"-3.5"`, `"1e3"` | `NSNumber`, entier si la valeur l’est |
+| `KamoV.boolean` | `NSNumber`, et `"true"`, `"1"`, `"on"`, `"yes"` / `"false"`, `"0"`, `"off"`, `"no"` quelle que soit la casse | `@YES` / `@NO` |
+| `KamoV.date` | `NSDate`, chaînes ISO-8601 (voir plus bas) | `NSDate` |
+| `KamoV.enumOf(@[...])` | L’une des valeurs proposées. La chaîne de formulaire `"2"` correspond à la valeur `@2`. | La valeur correspondante |
+| `KamoV.array(itemSchema)` | `NSArray`, voir [tableaux](#arrays) | `NSArray` d’éléments validés |
+| `KamoV.object(@{...})` | `NSDictionary` | `NSDictionary` limité aux clés déclarées |
+| `KamoV.file` | `KamoUploadedFile` issu d’un corps multipart | Le fichier |
+| `KamoV.any` | N’importe quoi, sans contrôle | Inchangée |
+
+Les champs de formulaire arrivent toujours sous forme de chaînes, d’où l’importance des conversions : `KamoV.number` transforme `"42"` en `@42`, et `KamoV.boolean` transforme une case cochée (`"on"`) en `@YES`.
+
+`KamoV.date` accepte `2026-12-18`, `2026-12-18T10:30:00Z`, `2026-12-18T10:30:00.250+01:00` et `2026-12-18 10:30`. Une chaîne sans fuseau horaire est lue en UTC. Pour accepter un autre format, donnez un motif `NSDateFormatter` (lu avec la locale `en_US_POSIX`, en UTC sauf si le motif contient un fuseau). Enchaînez plusieurs `format` pour en accepter plusieurs ; l’ISO-8601 n’est alors plus accepté :
+
+```objc
+@"birthday": KamoV.date.format(@"dd/MM/yyyy").format(@"yyyy-MM-dd"),
+```
+
+### Obligatoire, optionnel ou nullable
+
+Une valeur est **absente** quand la clé n’existe pas, vaut `NSNull` ou une chaîne vide. Après `.trim`, une chaîne qui ne contient que des espaces compte aussi comme absente. Tout champ est **obligatoire**, sauf indication contraire :
+
+| Modificateur | Quand la valeur est absente |
+| --- | --- |
+| (aucun) | Échoue avec la règle `required`. |
+| `.optional` | La clé est omise de la sortie. |
+| `.nullable` | La sortie contient `NSNull`. |
+| `.defaultTo(value)` | La sortie contient `value`. Implique `optional` ; la valeur par défaut n’est pas validée. |
+
+```objc
+@"nickname": KamoV.string.trim.maxLength(30).optional,     // absent de data si vide
+@"bio":      KamoV.string.trim.nullable,                    // NSNull si vide : vide la colonne
+@"per_page": KamoV.number.integer.between(1, 100).defaultTo(@20),
+```
+
+`nullable` sert pour les mises à jour : un champ vide met alors explicitement la colonne à `NULL`, alors qu’un champ optionnel la laisserait telle quelle.
+
+## Règles et transformations
+
+Les règles et les transformations s’exécutent **dans l’ordre où vous les écrivez**, et un champ s’arrête à sa première règle en échec. Ainsi, `KamoV.string.trim.minLength(3)` retire les espaces avant de mesurer, tandis que `KamoV.string.minLength(3).trim` mesure la valeur brute. Placez les transformations en premier.
+
+Chaque règle a un nom, indiqué entre crochets ci-dessous. Il apparaît dans les erreurs et sert de clé pour les [messages](#error-messages) personnalisés.
+
+### Chaînes
+
+| Modificateur | Effet |
+| --- | --- |
+| `.trim` | Retire les espaces en début et en fin. |
+| `.toLowerCase`, `.toUpperCase` | Change la casse. |
+| `.escape` | Échappe `& < > " '` pour le HTML. |
+| `.minLength(n)` [minLength], `.maxLength(n)` [maxLength], `.fixedLength(n)` [fixedLength] | Longueur en caractères tels que perçus par l’utilisateur, pas en unités UTF-16 : un emoji compte pour un. |
+| `.email` [email] | Une adresse email. |
+| `.url` [url] | Une URL absolue avec un schéma et un hôte (`http`, `https`, `ftp`...). |
+| `.uuid` [uuid] | Un UUID. |
+| `.alpha` [alpha], `.alphaNumeric` [alphaNumeric] | Uniquement des lettres Unicode, ou des lettres et des chiffres. |
+| `.regex(@"pattern")` [regex] | Une expression régulière ICU qui doit correspondre **quelque part** dans la chaîne. Ancrez-la avec `^...$` pour couvrir toute la valeur. |
+| `.startsWith(s)` [startsWith], `.endsWith(s)` [endsWith] | Un préfixe ou un suffixe. |
+| `.confirmed` [confirmed] | Un champ voisin `<field>_confirmation` doit avoir la même valeur. |
+| `.sameAs(@"other")` [sameAs], `.notSameAs(@"other")` [notSameAs] | Compare avec un champ voisin. |
+| `.in(@[...])` [in], `.notIn(@[...])` [notIn] | Valeurs autorisées ou interdites. |
+
+Une expression régulière invalide lève `NSInvalidArgumentException` à la construction du schéma, pas au moment de la validation.
+
+Le champ de confirmation de `.confirmed` est lu dans les données reçues mais, comme toute clé non déclarée, il ne fait pas partie de la sortie.
+
+### Nombres
+
+| Modificateur | Effet |
+| --- | --- |
+| `.min(x)` [min], `.max(x)` [max], `.between(a, b)` [between] | Bornes, incluses. |
+| `.positive` [positive], `.negative` [negative] | Signe. |
+| `.integer` [integer] | Pas de partie décimale. |
+| `.decimal(places)` [decimal] | Au plus `places` chiffres après la virgule. |
+| `.confirmed`, `.sameAs`, `.notSameAs`, `.in`, `.notIn` | Comme pour les chaînes. |
+
+### Booléens
+
+`.accepted` [accepted] exige que la valeur soit vraie, pour les cases « J’accepte les conditions ». Une case non cochée n’est pas envoyée du tout : une valeur absente échoue donc aussi avec `accepted` et non `required`.
+
+### Dates
+
+`.after(date)` [after], `.before(date)` [before], `.afterOrEqual(date)` [afterOrEqual] et `.beforeOrEqual(date)` [beforeOrEqual] comparent avec une `NSDate` :
+
+```objc
+@"starts_at": KamoV.date.after([NSDate date]),
+```
+
+La date est figée à la construction du schéma. Dans un schéma construit une seule fois avec `dispatch_once`, « maintenant » serait l’heure de démarrage du serveur : utilisez une [règle personnalisée](#custom-rules) pour comparer avec l’heure courante.
+
+### Tableaux
+
+`.minLength(n)` [minLength], `.maxLength(n)` [maxLength], `.fixedLength(n)` [fixedLength], `.notEmpty` [notEmpty] et `.distinct` [distinct] (pas de doublons, comparés après validation avec `isEqual:`).
+
+Les tableaux acceptent ce qu’envoient les formulaires HTML :
+
+- un vrai `NSArray` (corps JSON, ou `tags[]=a&tags[]=b`) ;
+- un dictionnaire à clés entières, lu dans l’ordre des index (`tags[0]=a&tags[1]=b`) ;
+- une valeur seule, qui devient un tableau d’un élément (un formulaire avec une seule case cochée).
+
+Les erreurs sur les éléments incluent l’index dans le chemin : `tags.0`, `items.2.name`.
+
+### Objets
+
+Les schémas d’objet s’imbriquent sans limite de profondeur. Les erreurs utilisent des chemins pointés (`address.city`).
+
+| Modificateur | Effet |
+| --- | --- |
+| `.allowUnknown` | Garde les clés non déclarées dans la sortie, sans les valider. |
+| `.extend(@{...})` | Un nouveau schéma avec ces champs ajoutés ou remplacés. |
+| `.pick(@[...])` | Un nouveau schéma limité à ces champs. |
+| `.messages(@{...})` | Messages personnalisés, voir [Messages d’erreur](#error-messages). |
+| `.fieldNames(@{...})` | Noms affichés pour le placeholder `{{ field }}`. |
+
+`extend` et `pick` permettent de dériver facilement des schémas proches :
+
+```objc
+KamoObjectSchema *createUser = KamoV.object(@{
+    @"name":     KamoV.string.trim.minLength(2),
+    @"email":    KamoV.string.trim.toLowerCase.email,
+    @"password": KamoV.string.minLength(8).confirmed,
+});
+KamoObjectSchema *updateProfile = createUser.pick(@[@"name", @"email"]);
+KamoObjectSchema *adminCreateUser = createUser.extend(@{@"role": KamoV.enumOf(@[@"admin", @"editor"])});
+```
+
+### Fichiers
+
+`KamoV.file` valide les fichiers envoyés par les formulaires `multipart/form-data` :
+
+```objc
+@"avatar": KamoV.file.maxSize(2 * 1024 * 1024).extensions(@[@"png", @"jpg", @"jpeg"]).optional,
+@"photos": KamoV.array(KamoV.file.maxSize(5 * 1024 * 1024)).maxLength(10).optional,
+```
+
+`.maxSize(bytes)` [maxSize] et `.extensions(@[...])` [extensions] (insensible à la casse, sans le point). L’extension vient du nom de fichier envoyé par le client : si le type compte, vérifiez aussi le contenu du fichier.
+
+### Transformations
+
+En plus des transformations de chaînes intégrées, `.transform(...)` applique n’importe quelle fonction. Renvoyez la nouvelle valeur, ou `nil` pour garder la valeur actuelle :
+
+```objc
+@"slug": KamoV.string.trim.toLowerCase.transform(^id(NSString *value, KamoField *field) {
+    return [value stringByReplacingOccurrencesOfString:@" " withString:@"-"];
+}),
+```
+
+Les transformations s’exécutent dans l’ordre, avec les règles, après le contrôle du type : le block reçoit donc une valeur du type du schéma.
+
+## Règles personnalisées
+
+`.rule(name, block)` ajoute votre propre règle. Le block renvoie `nil` si la valeur est valide, un message sinon :
+
+```objc
+@"slug": KamoV.string.trim.rule(@"slug", ^NSString *(NSString *value, KamoField *field) {
+    return [value containsString:@" "] ? @"The {{ field }} must not contain spaces" : nil;
+}),
+```
+
+Le message accepte les mêmes placeholders que les autres. Renvoyez une chaîne vide (`@""`) pour utiliser à la place le message configuré pour ce nom de règle, dans les `messages` du schéma ou la table globale : la formulation reste ainsi à un seul endroit.
+
+Le `KamoField` passé au block décrit la valeur :
+
+| Propriété | Valeur |
+| --- | --- |
+| `name` | Le dernier segment du chemin : `city` pour `address.city`, `0` pour `tags.0`. |
+| `path` | Le chemin pointé depuis la racine : `address.city`. |
+| `parent` | Le conteneur brut d’où vient la valeur (`NSDictionary` ou `NSArray`). |
+| `root` | Les données brutes passées au validateur. |
+| `meta` | Les métadonnées passées au validateur, voir plus bas. |
+| `-sibling:key` | La valeur brute d’une clé voisine, quand le parent est un dictionnaire. |
+
+`sibling:` simplifie les règles qui portent sur plusieurs champs :
+
+```objc
+@"ends_at": KamoV.date.rule(@"afterStart", ^NSString *(NSDate *value, KamoField *field) {
+    NSDate *start = [KamoValidator validateValue:[field sibling:@"starts_at"] schema:KamoV.date field:@"starts_at" errors:NULL];
+    return (start && [value compare:start] != NSOrderedDescending) ? @"The end must be after the start" : nil;
+}),
+```
+
+Les valeurs voisines sont les données brutes, pas la sortie validée : c’est pourquoi l’exemple analyse lui-même `starts_at`.
+
+### Règles sur l’objet entier
+
+Une règle attachée à l’objet racine s’exécute une fois que tous les champs ont passé la validation, sur la sortie validée, et signale son erreur avec un nom de champ vide (`""`) :
+
+```objc
+KamoObjectSchema *schema = KamoV.object(@{
+    @"min_price": KamoV.number.min(0),
+    @"max_price": KamoV.number.min(0),
+}).rule(@"priceRange", ^NSString *(NSDictionary *data, KamoField *field) {
+    return [data[@"min_price"] doubleValue] <= [data[@"max_price"] doubleValue]
+        ? nil : @"The minimum price must not exceed the maximum price";
+});
+```
+
+## Vérifications en base de données
+
+`.unique(block)` et `.exists(block)` sont des règles prévues pour les vérifications en base. Renvoyez `YES` quand la valeur est acceptable : unique (pas encore prise) ou existante :
+
+```objc
+@"email": KamoV.string.trim.toLowerCase.email.unique(^BOOL(id value, KamoField *field) {
+    return [User findBy:@"email" value:value] == nil;
+}),
+@"category_id": KamoV.number.integer.exists(^BOOL(id value, KamoField *field) {
+    return [Category find:value] != nil;
+}),
+```
+
+Elles échouent avec les règles `unique` (« The email has already been taken ») et `exists` (« The selected category_id does not exist »).
+
+Comme les schémas sont construits une fois et partagés, une vérification ne peut pas capturer la requête courante. Passez plutôt les données propres à la requête via `meta`. Le cas classique est la mise à jour d’un profil, où l’email de l’utilisateur lui-même ne doit pas compter comme déjà pris :
+
+```objc
+@"email": KamoV.string.trim.toLowerCase.email.unique(^BOOL(id value, KamoField *field) {
+    return ![[[[User query] where:@"email" equals:value]
+                            where:@"id" op:@"!=" value:field.meta[@"userId"]] exists];
+}),
+```
+
+```objc
+User *user = (User *)ctx.auth.user;
+NSDictionary *data = [ctx validate:[UpdateProfileValidator schema] meta:@{@"userId": user.id}];
+```
+
+<Callout type="note">
+Vérifier l’unicité avant une insertion sert à afficher de jolis messages d’erreur, pas à garantir quoi que ce soit : deux requêtes peuvent passer la vérification en même temps. Gardez aussi un index unique en base.
+</Callout>
+
+## Messages d’erreur
+
+Chaque échec reçoit un message. Kamo le cherche dans cet ordre :
+
+1. le message renvoyé par une règle personnalisée ;
+2. les `.messages(@{...})` du schéma racine, avec les clés `"<path>.<rule>"`, puis `"<wildcard path>.<rule>"`, puis `"<rule>"` ;
+3. la table globale définie avec `[KamoValidator setMessages:]`, avec les mêmes clés ;
+4. le message par défaut intégré, en anglais, comme « The email field must be a valid email address ».
+
+```objc
+KamoObjectSchema *schema = KamoV.object(@{
+    @"email": KamoV.string.trim.email,
+    @"name":  KamoV.string.trim.minLength(3),
+    @"tags":  KamoV.array(KamoV.string.maxLength(20)),
+})
+.messages(@{
+    @"email.required":    @"We need your email",
+    @"tags.*.maxLength":  @"Each tag must have at most {{ max }} characters",
+    @"minLength":         @"{{ field }} is too short (min {{ min }})",
+})
+.fieldNames(@{@"name": @"full name"});
+```
+
+Avec un formulaire vide, `email` échoue avec « We need your email » ; avec `name=ab`, le message est « full name is too short (min 3) ».
+
+`.messages` et `.fieldNames` sont lus sur le schéma passé au validateur : définissez-les sur l’objet racine et utilisez les chemins complets pour les champs imbriqués (`@"address.city.required"`). Les appeler plusieurs fois fusionne les dictionnaires.
+
+### Placeholders
+
+| Placeholder | Valeur |
+| --- | --- |
+| `{{ field }}` | Le chemin du champ, ou son nom affiché défini par `.fieldNames` |
+| `{{ min }}`, `{{ max }}` | `min`, `max`, `between`, `minLength`, `maxLength` |
+| `{{ length }}` | `fixedLength` |
+| `{{ places }}` | `decimal` |
+| `{{ otherField }}` | `confirmed`, `sameAs`, `notSameAs` |
+| `{{ choices }}` | `in`, `notIn`, `enum` |
+| `{{ substring }}` | `startsWith`, `endsWith` |
+| `{{ date }}` | `after`, `before`, `afterOrEqual`, `beforeOrEqual` |
+| `{{ size }}` | `maxSize` |
+| `{{ extensions }}` | `extensions` |
+
+### Messages globaux
+
+Pour changer la formulation dans toute l’application, par exemple pour la traduire, définissez la table globale une fois au démarrage :
+
+```objc title="main.m"
+[KamoValidator setMessages:@{
+    @"required":  @"Le champ {{ field }} est obligatoire",
+    @"email":     @"Le champ {{ field }} doit être une adresse email valide",
+    @"minLength": @"Le champ {{ field }} doit contenir au moins {{ min }} caractères",
+}];
+```
+
+`setMessage:forKey:` définit une seule entrée, `messages` renvoie la table et `resetMessages` la vide. La table est thread-safe, mais elle est faite pour être configurée avant le démarrage du serveur.
+
+Les échecs de type ont pour nom de règle le type lui-même (`string`, `number`, `boolean`, `date`, `enum`, `array`, `object`, `file`), et les valeurs absentes utilisent `required`.
+
+## Valider les requêtes
+
+### Dans les contrôleurs
+
+`[ctx validate:schema]` valide les données de la requête et renvoie les données propres. Il lit `ctx.validationInput` : la query string et le corps fusionnés (`request.all`), plus les fichiers envoyés sous leur nom de champ. Un champ nommé `photos[]` devient un tableau `photos` ; plusieurs fichiers portant le même nom deviennent aussi un tableau.
+
+```objc
+NSDictionary *data = [ctx validate:[CreatePostValidator schema]];
+NSDictionary *data2 = [ctx validate:[UpdateProfileValidator schema] meta:@{@"userId": user.id}];
+```
+
+Le dictionnaire renvoyé ne contient que les clés déclarées, avec les types convertis : vous pouvez le passer sans risque à `create:` ou `initWithAttributes:` sans trier les champs à la main. Gardez tout de même la liste `fillable` de votre modèle : c’est la deuxième ligne de défense.
+
+### En cas d’échec
+
+Quand la validation échoue, `[ctx validate:]` lève une `KamoValidationException`. Vous ne l’attrapez pas : elle se rend elle-même avec le statut `422`, sous une forme adaptée au client.
+
+Les **clients d’API** (la requête préfère du JSON ou une property list via `Accept` ou `X-Requested-With`, ou envoie un corps JSON sans demander `text/html`) reçoivent les erreurs sous forme de données :
+
+```json
+{
+  "errors": [
+    { "field": "email", "rule": "email", "message": "The email field must be a valid email address" },
+    { "field": "password", "rule": "minLength", "message": "The password field must have at least 8 characters" }
+  ]
+}
+```
+
+Un client qui demande une property list reçoit la même structure en plist.
+
+Les **navigateurs** sont redirigés vers la page précédente (le `Referer`, ou `/` à défaut), et deux éléments sont flashés dans la [session](/fr/docs/sessions) pour la requête suivante :
+
+- `errors` : un dictionnaire qui associe chaque champ à ses messages, avec des clés pointées à plat : `{"email": ["..."], "address.city": ["..."]}` ;
+- `old` : les données envoyées, imbriquées telles qu’elles ont été reçues, sans les clés contenant `password` (à n’importe quelle profondeur et quelle que soit la casse), ni `_csrf`, `_method` et les fichiers envoyés.
+
+Sans le middleware de session, les navigateurs reçoivent une simple page HTML `422` qui liste les messages.
+
+### Lever des erreurs vous-même
+
+Certaines vérifications n’ont de sens que dans le contrôleur, après la validation. Levez la même exception pour obtenir le même comportement :
+
+```objc
+NSDictionary *data = [ctx validate:[TransferValidator schema]];
+if ([data[@"amount"] doubleValue] > account.balance) {
+    KamoValidationError *error = [[KamoValidationError alloc] initWithField:@"amount"
+                                                                       rule:@"balance"
+                                                                    message:@"Not enough funds"];
+    @throw [KamoValidationException exceptionWithErrors:[[KamoValidationErrors alloc] initWithErrors:@[error]]];
+}
+```
+
+`+[KamoValidationException inputSafeToFlash:]` est le filtre appliqué aux anciennes saisies, si vous en avez besoin ailleurs.
+
+## Afficher les erreurs dans les templates
+
+Les [templates](/fr/docs/views) disposent de helpers qui lisent les erreurs et les anciennes saisies flashées :
+
+```kamo
+<label for="email">Email</label>
+<input id="email" name="email" type="email" value="{{ old('email') }}"
+       class="{{ hasError('email') ? 'border-red-500' : 'border-gray-300' }}">
+@error('email')
+  <p class="text-sm text-red-600">{{ $message }}</p>
+@end
+```
+
+| Helper | Résultat |
+| --- | --- |
+| `@error('field')` ... `@else` ... `@end` | S’affiche quand le champ a des erreurs, avec `$message` (la première) et `$messages` (toutes). |
+| `error('field')` | Le premier message, ou rien. |
+| `errors('field')` | Tous les messages du champ. |
+| `hasError('field')` | Indique si le champ a des erreurs. |
+| `old('field', default)` | La valeur envoyée, pour préremplir le formulaire. |
+
+Les helpers d’erreur prennent des clés pointées à plat (`'address.city'`, `'tags.0'`) ; `old()` suit les chemins pointés dans les données imbriquées. Les mots de passe ne sont jamais flashés : `old('password')` est donc toujours vide, et c’est ce que vous voulez.
+
+Un composant de champ réutilisable garde les formulaires courts. Celui-ci vient du blog d’exemple :
+
+```kamo title="resources/views/components/field.kamo"
+<div class="field">
+  <label for="{{ name }}">{{ label }}</label>
+  <input id="{{ name }}" name="{{ name }}" type="{{ type || 'text' }}" value="{{ value }}">
+  @if(error)
+    <p class="error">{{ error }}</p>
+  @end
+</div>
+```
+
+```kamo
+@!component('components/field', { name: 'email', label: 'Email', type: 'email', value: old('email'), error: error('email') })
+```
+
+Si vous affichez vous-même un formulaire avec des erreurs au lieu de rediriger, placez-les dans les données de la vue pour que les mêmes helpers les trouvent :
+
+```objc
+ctx.locals[@"errors"] = errors.dictionary;
+return [ctx view:@"posts/create"];
+```
+
+## Afficher les erreurs avec KamoHTML
+
+Les pages [KamoHTML](/fr/docs/kamo-html) lisent les mêmes données dans la session :
+
+```objc
+KamoNode *EmailField(KamoContext *ctx) {
+    NSDictionary *errors = ctx.session.flashMessages[KamoSessionErrorsKey];
+    NSString *message = [errors[@"email"] firstObject];
+    return Div(@"space-y-1", ^{
+        Label(@"block text-sm font-medium", @{@"for": @"email"}, @"Email");
+        Input(Tw(@"w-full rounded border px-3 py-2", message ? @"border-red-500" : @"border-gray-300"),
+              @{@"id": @"email", @"name": @"email", @"type": @"email",
+                @"value": [ctx.session old:@"email"] ?: @""});
+        if (message) P(@"text-sm text-red-600", message);
+    });
+}
+```
+
+`KamoSessionErrorsKey` (`@"errors"`) et `KamoSessionOldInputKey` (`@"old"`) sont les clés flash.
+
+## Valider en dehors des requêtes
+
+`KamoValidator` applique un schéma à n’importe quelles données, sans lever d’exception : pratique dans les commandes, les jobs, ou pour valider un fichier JSON.
+
+```objc
+NSError *error = nil;
+NSDictionary *data = [KamoValidator validate:input schema:schema error:&error];
+if (!data) {
+    KamoValidationErrors *errors = error.userInfo[KamoValidationErrorsKey];
+    for (KamoValidationError *e in errors.all) {
+        NSLog(@"%@: %@", e.field, e.message);
+    }
+}
+
+// Avec des métadonnées pour les règles personnalisées :
+NSDictionary *data2 = [KamoValidator validate:input schema:schema meta:@{@"userId": @7} error:&error];
+```
+
+Des données qui ne sont pas un dictionnaire sont traitées comme vides. L’erreur a pour domaine `KamoValidationErrorDomain` et pour code `KamoValidationErrorFailed`.
+
+Pour vérifier une valeur seule avec n’importe quel schéma, utilisez `validateValue:schema:field:errors:`. Il renvoie la valeur de sortie, `NSNull` pour un null accepté par `nullable`, ou `nil` si la valeur est absente et optionnelle, ou invalide :
+
+```objc
+KamoValidationErrors *errors = nil;
+NSNumber *quantity = [KamoValidator validateValue:@"42" schema:KamoV.number.integer.min(1) field:@"qty" errors:&errors];
+```
+
+### L’objet errors
+
+`KamoValidationErrors` est immuable :
+
+| Membre | Valeur |
+| --- | --- |
+| `all` | Les objets `KamoValidationError` (`field`, `rule`, `message`), dans l’ordre où ils sont signalés. |
+| `count` | Le nombre d’erreurs. |
+| `dictionary` | Chaque champ associé à un tableau de messages : la forme flashée dans la session. |
+| `hasErrorForField:` | Indique si un champ a échoué. |
+| `messagesForField:`, `firstMessageForField:` | Les messages d’un champ. |
+| `JSONRepresentation` | Le tableau envoyé dans les réponses JSON 422. |
+
+Les erreurs sont signalées champ par champ, dans l’ordre alphabétique au sein de chaque objet, en profondeur d’abord.
+
+## Classes de validateur
+
+`kamo make:validator CreatePost` crée `app/Validators/CreatePostValidator.h` et `.m`, avec une méthode de classe qui construit le schéma une seule fois :
+
+```objc title="app/Validators/CreatePostValidator.h"
+#import <Kamo/Kamo.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface CreatePostValidator : NSObject
+/// Built once and shared across requests (schemas are immutable).
++ (KamoObjectSchema *)schema;
+@end
+
+NS_ASSUME_NONNULL_END
+```
+
+Ranger les schémas dans leurs propres classes permet à plusieurs actions de les partager (`store` et le `store` de l’API, par exemple) et garde les contrôleurs courts. Pour un petit schéma ponctuel, une variable `static` dans le contrôleur fait tout aussi bien l’affaire.
+
+## Erreurs et exceptions
+
+La validation ne lève jamais d’exception à cause des données : types incorrects, valeurs absentes et données malformées deviennent tous des erreurs de validation. Deux cas lèvent une exception :
+
+- les erreurs de programmation à la **construction** du schéma, comme une expression régulière invalide ou une valeur qui n’est pas un schéma dans `KamoV.object`, lèvent `NSInvalidArgumentException` ;
+- les exceptions levées dans vos propres blocks (règles personnalisées, transformations, vérifications en base) se propagent, et deviennent une `500` dans une requête.
+
+## Limites
+
+- Les champs d’un objet sont validés, et leurs erreurs signalées, dans l’ordre alphabétique des clés plutôt que dans l’ordre de déclaration (les dictionnaires n’ont pas d’ordre).
+- `.messages` et `.fieldNames` ne sont lus que sur le schéma racine passé au validateur.
+- Les fichiers envoyés sont fusionnés sous leur nom de champ brut : les noms imbriqués entre crochets comme `user[avatar]` ne sont pas développés en objets imbriqués.
+- Un champ s’arrête à sa première règle en échec : chaque champ signale donc au plus une erreur par validation (les éléments de tableau et les champs imbriqués signalent chacun la leur).

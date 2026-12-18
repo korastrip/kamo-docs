@@ -1,0 +1,24 @@
+---
+import { getCollection, getEntry, render } from 'astro:content';
+import DocsLayout from '../../../layouts/DocsLayout.astro';
+import SharedHeadingIds from '../../../components/SharedHeadingIds.astro';
+import { englishHeadingIds } from '../../../lib/headingIds';
+
+export async function getStaticPaths() {
+  const docs = await getCollection('docsFr');
+  return docs.map((entry) => ({ params: { slug: entry.id }, props: { entry } }));
+}
+
+const { entry } = Astro.props;
+const { Content, headings } = await render(entry);
+
+// Anchors stay the English ones, so links and the language switch keep their #section.
+const english = await getEntry('docs', entry.id);
+const englishIds = english?.body ? englishHeadingIds(english.body) : [];
+const ids = englishIds.length === headings.length ? englishIds : null;
+if (!ids) console.warn(`[fr] ${entry.id}: ${headings.length} headings, English page has ${englishIds.length}; anchors not shared`);
+const sharedHeadings = ids ? headings.map((heading, i) => ({ ...heading, slug: ids[i] })) : headings;
+---
+<DocsLayout title={entry.data.title} description={entry.data.description} slug={entry.id} headings={sharedHeadings}>
+  <SharedHeadingIds ids={ids}><Content /></SharedHeadingIds>
+</DocsLayout>

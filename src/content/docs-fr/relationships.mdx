@@ -1,0 +1,391 @@
+---
+title: Relations
+description: Déclarez comment vos modèles sont liés, interrogez les lignes liées et préchargez-les sans requêtes N+1.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Une table est rarement isolée. Un utilisateur écrit des articles, un article reçoit des réponses, un utilisateur a un profil. Les relations décrivent ces liens une seule fois, sur les modèles : vous écrivez `[[user posts] all]` au lieu de répéter `where:@"user_id" equals:user.id` partout, et vous chargez les articles de cinquante utilisateurs en une requête au lieu de cinquante.
+
+Kamo prend en charge trois types de relations :
+
+- **hasMany** : un-à-plusieurs. Un utilisateur a plusieurs articles.
+- **hasOne** : un-à-un. Un utilisateur a un profil.
+- **belongsTo** : l’inverse des deux. Un article appartient à son auteur.
+
+<Callout type="note">Il n’y a pas de relation many-to-many, has-many-through ni polymorphique. Vous pouvez tout de même modéliser ces tables ; la section [tables many-to-many](#many-to-many-tables) montre comment faire avec le query builder.</Callout>
+
+## Définir des relations
+
+Une relation est une méthode d’instance du modèle qui renvoie l’une des requêtes fournies par les helpers. Le nom de la méthode est le nom de la relation. Les exemples de cette page utilisent ces tables :
+
+```text
+users     id, name, email, ...
+profiles  id, user_id, bio
+posts     id, user_id, title, body, published, ...
+replies   id, post_id, user_id, body, ...
+```
+
+### Un-à-plusieurs
+
+```objc title="app/Models/User.m"
+- (KamoQuery<Post *> *)posts {
+    return [self hasMany:Post.class];
+}
+```
+
+`hasMany:` cherche la clé étrangère `user_id` dans la table `posts` : le nom de la classe propriétaire en snake_case, suivi de `_id`. Elle la compare à la clé primaire de l’utilisateur.
+
+Déclarez aussi la méthode dans le header, pour que les autres fichiers puissent l’appeler :
+
+```objc title="app/Models/User.h"
+@class Post, Profile;
+
+@interface User : KamoModel
+@property (nonatomic, strong, nullable) NSNumber *id;
+@property (nonatomic, copy, nullable) NSString *name;
+- (KamoQuery<Post *> *)posts;
+- (KamoQuery<Profile *> *)profile;
+@end
+```
+
+### Un-à-un
+
+```objc title="app/Models/User.m"
+- (KamoQuery<Profile *> *)profile {
+    return [self hasOne:Profile.class];
+}
+```
+
+`hasOne:` utilise les mêmes clés que `hasMany:` (`profiles.user_id`) ; la différence, c’est qu’elle vous donne un seul modèle. Placez une contrainte `unique` sur la colonne de clé étrangère pour que la base de données garantisse la relation un-à-un.
+
+### Appartenance (belongs to)
+
+L’autre côté de ces deux relations est `belongsTo:`. La clé étrangère se trouve dans la table de ce modèle :
+
+```objc title="app/Models/Post.m"
+- (KamoQuery<User *> *)author {
+    return [self belongsTo:User.class];
+}
+```
+
+La clé étrangère par défaut vient de la **classe liée**, pas du nom de la méthode : `belongsTo:User.class` utilise `user_id`, ce qui permet d’appeler la méthode `author`. Elle est comparée à la clé primaire de l’utilisateur.
+
+```objc title="app/Models/Reply.m"
+- (KamoQuery<Post *> *)post {
+    return [self belongsTo:Post.class];          // replies.post_id -> posts.id
+}
+
+- (KamoQuery<User *> *)author {
+    return [self belongsTo:User.class];          // replies.user_id -> users.id
+}
+```
+
+### Clés personnalisées
+
+Quand vos colonnes ne suivent pas les conventions, passez-les explicitement. Les clés peuvent être des noms de colonnes ou de propriétés :
+
+| Helper | Clés par défaut |
+|---|---|
+| `hasMany:` / `hasOne:` | `foreignKey` : `<owner>_id` dans la table liée ; `localKey` : la clé primaire de ce modèle |
+| `hasMany:foreignKey:` / `hasOne:foreignKey:` | `localKey` : la clé primaire de ce modèle |
+| `hasMany:foreignKey:localKey:` / `hasOne:foreignKey:localKey:` | aucune |
+| `belongsTo:` | `foreignKey` : `<related>_id` dans cette table ; `ownerKey` : la clé primaire du modèle lié |
+| `belongsTo:foreignKey:` | `ownerKey` : la clé primaire du modèle lié |
+| `belongsTo:foreignKey:ownerKey:` | aucune |
+
+```objc
+// posts.author_id au lieu de posts.user_id
+- (KamoQuery<Post *> *)posts {
+    return [self hasMany:Post.class foreignKey:@"author_id"];
+}
+
+// dans Post
+- (KamoQuery<User *> *)author {
+    return [self belongsTo:User.class foreignKey:@"author_id"];
+}
+
+// users.country_code -> countries.code
+- (KamoQuery<Country *> *)country {
+    return [self belongsTo:Country.class foreignKey:@"country_code" ownerKey:@"code"];
+}
+```
+
+### Relations avec contraintes
+
+Une méthode de relation renvoie une requête ordinaire : elle peut donc ajouter des conditions et un tri. Ils s’appliquent partout où la relation est utilisée, y compris lors du [chargement anticipé](#eager-loading) :
+
+```objc title="app/Models/User.m"
+- (KamoQuery<Post *> *)publishedPosts {
+    return [[[self hasMany:Post.class] where:@"published" equals:@YES] orderByDesc:@"created_at"];
+}
+
+- (KamoQuery<Post *> *)drafts {
+    return [[self hasMany:Post.class] where:@"published" equals:@NO];
+}
+```
+
+## Interroger les relations
+
+Appeler une méthode de relation vous donne une requête, déjà limitée aux lignes liées. Enchaînez-y n’importe quelle méthode du [query builder](/fr/docs/query-builder), puis exécutez-la :
+
+```objc
+User *user = [User findOrFail:[ctx param:@"id"]];
+
+NSArray<Post *> *posts = [[user posts] all];
+NSArray<Post *> *recent = [[[[user posts] orderByDesc:@"created_at"] limit:5] all];
+NSInteger replies = [[[Post findOrFail:@1] replies] count];
+BOOL hasDrafts = [[user drafts] exists];
+
+Profile *profile = [[user profile] first];      // nil si l’utilisateur n’en a pas
+User *author = [[post author] first];           // nil si user_id est NULL
+```
+
+Pour `hasOne` et `belongsTo`, utilisez `first` pour obtenir le modèle.
+
+Chaque appel exécute une nouvelle requête. Si vous avez besoin plusieurs fois des mêmes lignes liées, conservez le résultat, ou [préchargez-les](#eager-loading).
+
+<Callout type="warning">N’interrogez les relations que sur des modèles enregistrés. Sur un nouveau modèle dont la clé vaut encore `nil`, `[[user posts] all]` cherche les articles dont `user_id IS NULL`, et renvoie les articles sans auteur au lieu de ne rien renvoyer.</Callout>
+
+### Créer des modèles liés
+
+Il n’existe pas de `[[user posts] create:...]` : renseignez vous-même la clé étrangère, puis enregistrez. C’est aussi pour cela que les clés étrangères restent généralement hors de `+fillable` : un formulaire ne peut pas rattacher un article à quelqu’un d’autre.
+
+```objc
+Post *post = [[Post alloc] initWithAttributes:@{@"title": @"Hello", @"body": @"First post"}];
+post.userId = user.id;
+[post save:&error];
+
+Reply *reply = [Reply new];
+reply.postId = post.id;
+reply.userId = ((User *)ctx.auth.user).id;
+reply.body = [ctx.request input:@"body"];
+[reply save:&error];
+```
+
+## Chargement anticipé
+
+Imaginez une page qui liste vingt articles avec le nom de leur auteur. Récupérer l’auteur dans la boucle exécute une requête pour les articles, puis une par article : 21 requêtes. C’est le problème du « N+1 », et il devient vite lent.
+
+Le chargement anticipé (eager loading) le résout. `preload:` demande à une requête de modèle de charger une relation pour tous les résultats d’un coup :
+
+```objc
+NSArray<Post *> *posts = [[[[Post query] preload:@"author"] orderByDesc:@"created_at"] all];
+
+for (Post *post in posts) {
+    User *author = [post preloaded:@"author"];
+    NSLog(@"%@ by %@", post.title, author.name);
+}
+```
+
+Cela fait deux requêtes, quel que soit le nombre d’articles : une pour les articles, et un `SELECT * FROM users WHERE id IN (...)` pour leurs auteurs. Les clés sont envoyées par lots de 500, si bien que même de très gros résultats restent dans les limites de SQLite.
+
+Le nom de la relation est le nom de la méthode, ici `author`. `preload:` lève `NSInvalidArgumentException` si le modèle n’a pas de méthode de ce nom, ou si la méthode ne renvoie pas une requête de relation.
+
+### Lire les relations préchargées
+
+`preloaded:` renvoie ce qui a été chargé :
+
+| Relation | `preloaded:` renvoie |
+|---|---|
+| `hasMany` | Un `NSArray` de modèles, vide s’il n’y en a aucun. |
+| `hasOne`, `belongsTo` | Le modèle, ou `nil` s’il n’y en a pas. |
+| Non chargée | `nil`. |
+
+Comme `nil` signifie à la fois « aucun modèle lié » et « non chargée », `isPreloaded:` permet de distinguer les deux cas :
+
+```objc
+if (![post isPreloaded:@"author"]) [post load:@"author"];
+User *author = [post preloaded:@"author"];
+```
+
+Les résultats préchargés sont un instantané : créer un article ensuite ne l’ajoute pas à `[user preloaded:@"posts"]`.
+
+### Plusieurs relations
+
+Appelez `preload:` une fois par relation :
+
+```objc
+NSArray<User *> *users = [[[[User query] preload:@"posts"] preload:@"profile"] all];
+```
+
+### Relations imbriquées
+
+Un nom avec des points charge les relations des modèles liés : `posts.replies` charge les articles de chaque utilisateur et les réponses de chaque article, en trois requêtes au total :
+
+```objc
+NSArray<User *> *users = [[[User query] preload:@"posts.replies"] all];
+
+for (User *user in users) {
+    for (Post *post in [user preloaded:@"posts"]) {
+        NSArray<Reply *> *replies = [post preloaded:@"replies"];
+        NSLog(@"%@: %@ has %lu replies", user.name, post.title, (unsigned long)replies.count);
+    }
+}
+```
+
+L’imbrication peut aller aussi loin que nécessaire (`posts.replies.author`).
+
+### Contraindre le chargement anticipé
+
+`preload:query:` passe la requête liée à un block avant son exécution, pour que vous puissiez filtrer ou trier les lignes liées :
+
+```objc
+NSArray<User *> *users = [[[User query] preload:@"posts" query:^(KamoQuery *posts) {
+    [[posts where:@"published" equals:@YES] orderByDesc:@"created_at"];
+}] all];
+```
+
+Sans `orderBy:`, les lignes liées reviennent dans l’ordre où SQLite les renvoie, en général par id.
+
+Le block reçoit une requête de modèle : il peut donc lui-même précharger d’autres relations. C’est ainsi qu’on contraint une relation imbriquée :
+
+```objc
+NSArray<User *> *users = [[[User query] preload:@"posts" query:^(KamoQuery *posts) {
+    [[posts orderByDesc:@"created_at"] preload:@"replies" query:^(KamoQuery *replies) {
+        [replies orderBy:@"created_at"];
+    }];
+}] all];
+```
+
+<Callout type="warning">Le block est ignoré quand le nom contient des points : `preload:@"posts.replies" query:` ne contraint rien. Imbriquez plutôt un `preload:query:` dans le block, comme ci-dessus.</Callout>
+
+<Callout type="warning">Tous les parents partagent une seule requête liée : un `limit:` dans le block limite donc le total, pas le nombre de lignes par parent. `[posts limit:3]` charge trois articles en tout, pas trois par utilisateur. Pour afficher les trois derniers articles de chaque utilisateur, préchargez-les tous et prenez les trois premiers de chaque tableau, ou faites une requête par utilisateur.</Callout>
+
+### Chargement anticipé différé
+
+`load:` charge une relation sur un modèle que vous avez déjà, ce qui est pratique quand la décision dépend du modèle lui-même. Les noms avec des points fonctionnent :
+
+```objc
+Post *post = [Post findOrFail:[ctx param:@"id"]];
+[post load:@"author"];
+[post load:@"replies.author"];
+```
+
+`load:` agit sur une seule instance et exécute ses propres requêtes. L’appeler dans une boucle ramène le problème du N+1 ; préchargez plutôt sur la requête.
+
+## Les relations en JSON
+
+Les relations préchargées font partie de la [sortie JSON](/fr/docs/models#serializing-models-to-json) d’un modèle, sous le nom de la relation en snake_case. Les relations non chargées sont omises :
+
+```objc
+[router get:@"/api/users/:id" handler:^id(KamoContext *ctx) {
+    User *user = [User findOrFail:[ctx param:@"id"]];
+    [user load:@"publishedPosts"];
+    return user;
+}];
+```
+
+```json
+{
+  "id": 1,
+  "name": "Ada",
+  "created_at": "2026-12-18T12:00:00.000Z",
+  "updated_at": "2026-12-18T12:00:00.000Z",
+  "published_posts": [
+    { "id": 3, "user_id": 1, "title": "Hello", "published": true, "created_at": "2026-12-18T12:00:00.000Z" }
+  ]
+}
+```
+
+- Les relations `hasMany` deviennent des tableaux (vides s’il n’y a rien).
+- `hasOne` et `belongsTo` deviennent un objet, ou `null` s’il n’y en a pas.
+- Les préchargements imbriqués sont imbriqués dans la sortie.
+- Chaque modèle lié applique son propre `+hidden`. Un nom de relation listé dans le `+hidden` du parent est omis.
+
+Ainsi, `GET /api/posts` peut inclure l’auteur de chaque article avec un simple `preload:@"author"`, tandis que le `+hidden` de `User` garde l’e-mail et le mot de passe de l’auteur hors de la réponse.
+
+## Les relations dans les templates
+
+Les templates lisent les valeurs par key-value coding, qui appelle la méthode de relation : `{{ post.author }}` est l’objet requête, pas l’utilisateur. Donnez plutôt le modèle lié au template. Une propriété `readonly` sur le modèle est une manière propre de le faire, puisqu’elle ne correspond pas à une colonne :
+
+```objc title="app/Models/Post.h"
+@interface Post : KamoModel
+@property (nonatomic, strong, nullable) NSNumber *id;
+@property (nonatomic, strong, nullable) NSNumber *userId;
+@property (nonatomic, copy, nullable) NSString *title;
+
+/// En lecture seule, donc pas une colonne : le nom de l’auteur pour les vues.
+@property (nonatomic, copy, readonly, nullable) NSString *authorName;
+
+- (KamoQuery<User *> *)author;
+@end
+```
+
+```objc title="app/Models/Post.m"
+- (NSString *)authorName {
+    if (![self isPreloaded:@"author"]) [self load:@"author"];
+    User *author = [self preloaded:@"author"];
+    return author.name;
+}
+```
+
+```kamo title="resources/views/components/post_card.kamo"
+<article class="card">
+  <h2>{{ post.title }}</h2>
+  <p class="muted">by {{ post.authorName }}</p>
+</article>
+```
+
+Préchargez `author` dans le contrôleur, par exemple avec `[[Post query] preload:@"author"]`, et la propriété lit l’utilisateur préchargé sans aucune requête. Sans préchargement, cela fonctionne quand même, avec une requête par article.
+
+Vous pouvez aussi passer les données liées explicitement : `[ctx view:@"users/show" with:@{@"user": user, @"posts": [[user posts] all]}]`.
+
+## Tables many-to-many
+
+Faute de relation many-to-many, modélisez une table pivot (`post_tag`, avec `post_id` et `tag_id`) et utilisez une jointure :
+
+```objc
+NSArray<Tag *> *tags = [[[[[Tag query] select:@[@"tags.*"]]
+                          join:@"post_tag" on:@"post_tag.tag_id" equals:@"tags.id"]
+                         where:@"post_tag.post_id" equals:post.id]
+                        all];
+```
+
+Attacher et détacher reviennent à insérer et supprimer des lignes dans la table pivot :
+
+```objc
+Tag *tag = [Tag findByOrFail:@"name" value:@"objc"];
+[[KamoQuery table:@"post_tag"] insert:@{@"post_id": post.id, @"tag_id": tag.id}];
+[[[[KamoQuery table:@"post_tag"] where:@"post_id" equals:post.id] where:@"tag_id" equals:tag.id] delete];
+```
+
+Vous pouvez encapsuler tout cela dans des méthodes du modèle (`- (NSArray<Tag *> *)tags`), mais elles ne peuvent pas être préchargées. Pour charger d’un coup les tags de nombreux articles, interrogez les lignes pivot avec `whereIn:values:` et regroupez-les vous-même.
+
+## Clés étrangères et cascades
+
+Les relations vivent dans les modèles ; l’intégrité vit dans la base de données. Déclarez les clés étrangères dans vos [migrations](/fr/docs/migrations#foreign-keys) et SQLite les fait respecter, car Kamo active toujours la vérification des clés étrangères :
+
+```objc
+[schema createTable:@"replies" with:^(KamoTableBuilder *table) {
+    [table increments:@"id"];
+    [[[[table integer:@"post_id"] references:@"posts.id"] onDelete:@"cascade"] index];
+    [[[[table integer:@"user_id"] references:@"users.id"] onDelete:@"cascade"] index];
+    [table text:@"body"];
+    [table timestamps];
+}];
+```
+
+Avec `cascade`, supprimer un utilisateur supprime ses articles, ce qui supprime les réponses à ces articles, dans la même requête :
+
+```objc
+User *ada = [User findBy:@"email" value:@"ada@example.com"];
+[ada delete:&error];   // les articles et les réponses d’Ada disparaissent aussi
+```
+
+Enregistrer une ligne qui pointe vers un parent inexistant échoue avec une erreur de contrainte :
+
+```objc
+NSError *error = nil;
+Reply *reply = [Reply create:@{@"post_id": @999, @"body": @"dangling"} error:&error];
+if (!reply && (error.code & 0xff) == 19) {
+    // FOREIGN KEY constraint failed
+}
+```
+
+À garder en tête :
+
+- Les cascades se produisent à l’intérieur de SQLite : les hooks `beforeDelete` et `afterDelete` des modèles enfants supprimés ne s’exécutent donc pas. Si les enfants nécessitent un nettoyage dans le code (des fichiers sur le disque, par exemple), supprimez-les d’abord via leurs modèles.
+- `set null` exige une colonne `nullable`, et laisse des lignes dont le `belongsTo` renvoie `nil`.
+- Sans action `onDelete:`, supprimer un parent qui a encore des enfants échoue avec une erreur de contrainte. C’est un comportement par défaut raisonnable pour des données que vous ne voulez jamais perdre par accident.
+- Indexez les colonnes de clé étrangère (`index`), pour que les requêtes de relation, les préchargements et les cascades ne parcourent pas des tables entières.

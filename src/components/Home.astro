@@ -1,0 +1,271 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import SiteHeader from './SiteHeader.astro';
+import SiteFooter from './SiteFooter.astro';
+import CodeWindow from './CodeWindow.astro';
+import CommandBox from './CommandBox.astro';
+import QueueBand from './QueueBand.astro';
+import { featureGroups, showcases, htmlShowcase, templateShowcase, tr } from '../data/home';
+import { langFromUrl, localePath } from '../i18n';
+
+const lang = langFromUrl(Astro.url);
+const t = (text: string) => tr(lang, text);
+const href = (path: string) => (path.startsWith('/') ? localePath(lang, path) : path);
+const docs = href('/docs/installation');
+const c = lang === 'fr'
+  ? {
+      title: 'Kamo : le framework web pour Objective-C',
+      hero: 'Créez pour le web avec',
+      words: ['Objective-C.', 'des crochets.', 'des blocks.', 'Foundation.'],
+      intro: 'Kamo est un framework web complet pour Objective-C : routage, vues, ORM, sessions, authentification et validation, construit sur Foundation et Grand Central Dispatch. Il tourne sur votre Mac comme sur un petit VPS Linux.',
+      getStarted: 'Commencer',
+      batteries: 'Tout est inclus. De l’Objective-C, tout simplement.',
+      batteriesMore: 'Routage, templates, modèles, migrations, authentification et validation, pensés comme un seul framework au-dessus de Foundation, sans magie du runtime impossible à lire.',
+      familiar: 'Familier dès le premier fichier.',
+      familiarText: 'Les routes pointent vers des contrôleurs, les modèles sont des classes avec des propriétés, et un handler renvoie ce que le client doit recevoir. Si vous avez utilisé Laravel ou AdonisJS, vous êtes en terrain connu.',
+      html: 'Le HTML, c’est juste de l’Objective-C.',
+      htmlBefore: 'Vous préférez les templates ? Écrivez des fichiers',
+      htmlAfter: 'façon Edge. Vous préférez le code ? KamoHTML transforme chaque balise en fonction qui prend d’abord les classes Tailwind, puis les enfants dans un block. Les deux se mélangent dans la même app.',
+      templates: 'Templates',
+      queue: 'Une dispatch queue pour chaque requête.',
+      queueText: 'Les connexions sont acceptées sur une source GCD et chaque requête tourne sur une queue concurrente : une requête SQL lente ne bloque jamais le client suivant. Keep-alive, pipelining, corps chunked et arrêt propre sont gérés par le serveur.',
+      specs: [
+        ['HTTP/1.1', 'Keep-alive, transfert chunked, 100-continue, limites de requête'],
+        ['SQLite', 'Mode WAL, une connexion par thread, transactions et savepoints'],
+        ['OpenSSL', 'Hachage PBKDF2-SHA256, chiffrement AES-256-GCM, signature HMAC'],
+      ],
+      platforms: 'Développez sur Mac. Déployez sur Linux.',
+      platformsText: 'Sur macOS, Kamo utilise la Foundation d’Apple. Sur Debian et Ubuntu, il se compile avec GNUstep Base, libobjc2 et libdispatch, avec ARC et les blocks. Un script installe la toolchain, et chaque app est livrée avec un Dockerfile et un Caddyfile.',
+      terminal: `kamo new blog && cd blog
+kamo migration:run
+kamo serve --watch          # http://localhost:3333
+
+kamo build --release        # build/release/blog
+./build/release/blog serve  # derrière Caddy, sous systemd`,
+      cta: 'Votre prochain site, entre crochets.',
+      license: 'Kamo est open source, sous licence MIT.',
+      readDocs: 'Lire la doc',
+      github: 'Voir sur GitHub',
+    }
+  : {
+      title: 'Kamo: the web framework for Objective-C',
+      hero: 'Build for the web with',
+      words: ['Objective-C.', 'square brackets.', 'blocks.', 'Foundation.'],
+      intro: 'Kamo is a batteries-included web framework for Objective-C. Routing, views, an ORM, sessions, auth and validation, built on Foundation and Grand Central Dispatch. It runs on your Mac and on a small Linux VPS.',
+      getStarted: 'Get started',
+      batteries: 'Batteries included. Plain Objective-C.',
+      batteriesMore: "Routing, templates, models, migrations, auth and validation, designed as one framework on top of Foundation, with no runtime tricks you can't read.",
+      familiar: 'Familiar from the first file.',
+      familiarText: 'Routes point at controllers, models are classes with properties, and a handler returns what the client should get. If you have used Laravel or AdonisJS, you already know your way around.',
+      html: 'HTML is just Objective-C.',
+      htmlBefore: 'Prefer templates? Write Edge-style',
+      htmlAfter: 'files. Prefer code? KamoHTML turns every tag into a function that takes Tailwind classes first and children in a block. Mix both in the same app.',
+      templates: 'Templates',
+      queue: 'A dispatch queue for every request.',
+      queueText: 'Connections are accepted on a GCD source and every request runs on a concurrent queue, so a slow query never blocks the next client. Keep-alive, pipelining, chunked bodies and graceful shutdown are handled by the server.',
+      specs: [
+        ['HTTP/1.1', 'Keep-alive, chunked transfer, 100-continue, request limits'],
+        ['SQLite', 'WAL mode, one connection per thread, transactions and savepoints'],
+        ['OpenSSL', 'PBKDF2-SHA256 hashing, AES-256-GCM encryption, HMAC signing'],
+      ],
+      platforms: 'Develop on a Mac. Deploy on Linux.',
+      platformsText: "On macOS Kamo uses Apple's Foundation. On Debian and Ubuntu it builds against GNUstep Base, libobjc2 and libdispatch with full ARC and blocks support. One script installs the toolchain, and every app ships with a Dockerfile and a Caddyfile.",
+      terminal: `kamo new blog && cd blog
+kamo migration:run
+kamo serve --watch          # http://localhost:3333
+
+kamo build --release        # build/release/blog
+./build/release/blog serve  # behind Caddy, under systemd`,
+      cta: 'Ship your next site in brackets.',
+      license: 'Kamo is open source under the MIT license.',
+      readDocs: 'Read the docs',
+      github: 'Star on GitHub',
+    };
+---
+<BaseLayout title={c.title}>
+  <SiteHeader />
+
+  <main>
+    <section class="rule-container px-6 pb-20 pt-20 sm:px-8 sm:pt-28">
+      <h1 class="max-w-4xl text-[2.6rem] font-medium leading-[1.05] tracking-[-0.035em] sm:text-6xl lg:text-7xl">
+        {c.hero}
+        <span class="block text-accent" data-scramble={JSON.stringify(c.words)}>{c.words[0]}</span>
+      </h1>
+      <p class="mt-8 max-w-2xl text-lg leading-relaxed text-muted sm:text-xl">
+        {c.intro}
+      </p>
+      <div class="mt-10 flex flex-col gap-4 sm:flex-row sm:items-center">
+        <a href={docs} class="inline-flex h-12 items-center justify-center gap-2 bg-ink px-6 font-medium text-paper transition-opacity hover:opacity-90">
+          {c.getStarted}
+          <svg viewBox="0 0 16 16" class="size-3" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+        </a>
+        <CommandBox command="kamo new blog" />
+      </div>
+    </section>
+
+    <QueueBand />
+
+    <section class="rule-container border-b border-line px-6 py-20 sm:px-8 sm:py-28">
+      <p class="max-w-4xl text-3xl font-medium leading-tight tracking-[-0.02em] sm:text-[2.6rem]">
+        {c.batteries}{" "}
+        <span class="text-faint">{c.batteriesMore}</span>
+      </p>
+    </section>
+
+    <section class="rule-container">
+      {featureGroups.map((group, index) => (
+        <div class="grid gap-8 border-b border-line px-6 py-12 sm:px-8 md:grid-cols-[1fr_2fr]">
+          <h2 class="flex items-baseline gap-3 font-medium">
+            <span class="font-mono text-xs text-faint">{String(index + 1).padStart(2, '0')}</span>
+            {t(group.title)}
+          </h2>
+          <div class="grid gap-x-10 gap-y-8 sm:grid-cols-2">
+            {group.items.map((item) => (
+              <a href={href(item.href)} class="group block">
+                <h3 class="font-medium text-ink transition-colors group-hover:text-accent">{t(item.name)}</h3>
+                <p class="mt-1.5 text-[0.95rem] leading-relaxed text-muted">{t(item.text)}</p>
+              </a>
+            ))}
+          </div>
+        </div>
+      ))}
+    </section>
+
+    <section class="rule-container border-b border-line px-6 py-20 sm:px-8">
+      <h2 class="text-3xl font-medium tracking-[-0.02em] sm:text-4xl">{c.familiar}</h2>
+      <p class="mt-4 max-w-2xl text-lg leading-relaxed text-muted">
+        {c.familiarText}
+      </p>
+    </section>
+
+    {showcases.map((item) => (
+      <section class="rule-container border-b border-line px-6 py-16 sm:px-8">
+        <h3 class="text-xl font-medium tracking-[-0.01em]">{t(item.title)}</h3>
+        <p class="mt-3 max-w-md leading-relaxed text-muted">{t(item.text)}</p>
+        <a href={href(item.link.href)} class="mt-5 inline-flex items-center gap-1.5 text-sm text-muted hover:text-ink">
+          {t(item.link.label)}
+          <svg viewBox="0 0 16 16" class="size-2.5" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+        </a>
+        <div class="mt-8 pr-2.5">
+          <CodeWindow file={item.file} code={item.code} lang={item.lang} />
+        </div>
+      </section>
+    ))}
+
+    <section class="rule-container border-b border-line px-6 py-20 sm:px-8">
+      <h2 class="text-3xl font-medium tracking-[-0.02em] sm:text-4xl">{c.html}</h2>
+      <p class="mt-4 max-w-2xl text-lg leading-relaxed text-muted">
+        {c.htmlBefore} <code class="font-mono text-base text-ink">.kamo</code> {c.htmlAfter}
+      </p>
+      <div class="mt-12 grid grid-cols-1 gap-10 pr-2.5 xl:grid-cols-2">
+        <div class="min-w-0">
+          <p class="mb-4 text-sm font-medium">{c.templates}</p>
+          <CodeWindow file={templateShowcase.file} code={templateShowcase.code} lang="blade" />
+        </div>
+        <div class="min-w-0">
+          <p class="mb-4 text-sm font-medium">KamoHTML + Tailwind</p>
+          <CodeWindow file={htmlShowcase.file} code={htmlShowcase.code} lang="objc" />
+        </div>
+      </div>
+    </section>
+
+    <section class="rule-container border-b border-line px-6 py-20 sm:px-8">
+      <h2 class="text-3xl font-medium tracking-[-0.02em] sm:text-4xl">{c.queue}</h2>
+      <p class="mt-4 max-w-2xl text-lg leading-relaxed text-muted">
+        {c.queueText}
+      </p>
+      <dl class="mt-12 grid gap-px border border-line bg-line sm:grid-cols-3">
+        {c.specs.map(([term, text]) => (
+          <div class="bg-paper p-6">
+            <dt class="font-mono text-sm text-accent">{term}</dt>
+            <dd class="mt-2 text-[0.95rem] leading-relaxed text-muted">{text}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+
+    <section class="rule-container border-b border-line px-6 py-20 sm:px-8">
+      <h2 class="text-3xl font-medium tracking-[-0.02em] sm:text-4xl">{c.platforms}</h2>
+      <p class="mt-4 max-w-2xl text-lg leading-relaxed text-muted">
+        {c.platformsText}
+      </p>
+      <div class="mt-10 pr-2.5">
+        <CodeWindow
+          file="Terminal"
+          lang="sh"
+          code={c.terminal}
+        />
+      </div>
+    </section>
+
+    <section class="rule-container px-6 py-24 text-center sm:px-8">
+      <h2 class="text-4xl font-medium tracking-[-0.03em] sm:text-5xl">{c.cta}</h2>
+      <p class="mx-auto mt-5 max-w-xl text-lg text-muted">{c.license}</p>
+      <div class="mt-10 flex flex-col items-center justify-center gap-4 sm:flex-row">
+        <a href={docs} class="inline-flex h-12 items-center gap-2 bg-ink px-6 font-medium text-paper transition-opacity hover:opacity-90">
+          {c.readDocs}
+          <svg viewBox="0 0 16 16" class="size-3" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+        </a>
+        <a href="https://github.com/korastrip/Kamo" class="inline-flex h-12 items-center gap-2 border border-line px-6 font-medium transition-colors hover:border-faint">
+          {c.github}
+        </a>
+      </div>
+    </section>
+  </main>
+
+  <SiteFooter />
+
+  <script>
+    // Hero word scramble.
+    const target = document.querySelector<HTMLElement>('[data-scramble]');
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (target && !reduce) {
+      const words: string[] = JSON.parse(target.dataset.scramble!);
+      const glyphs = '[]{}<>@^*#;:/\\|=+-_';
+      let index = 0;
+      const scramble = (to: string) => {
+        const from = target.textContent ?? '';
+        const length = Math.max(from.length, to.length);
+        const start = performance.now();
+        const step = (now: number) => {
+          const progress = Math.min(1, (now - start) / 700);
+          let out = '';
+          for (let i = 0; i < length; i++) {
+            const settle = i / length;
+            if (progress >= settle + 0.25 || progress === 1) out += to[i] ?? '';
+            else if (progress > settle) out += glyphs[Math.floor(Math.random() * glyphs.length)];
+            else out += from[i] ?? '';
+          }
+          target.textContent = out;
+          if (progress < 1) requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      };
+      setInterval(() => {
+        index = (index + 1) % words.length;
+        scramble(words[index]);
+      }, 3200);
+    }
+
+    // Type code windows line by line when they scroll into view.
+    const windows = document.querySelectorAll<HTMLElement>('[data-typing]');
+    if (!reduce && 'IntersectionObserver' in window) {
+      windows.forEach((el) => {
+        const lines = Array.from(el.querySelectorAll<HTMLElement>('.line'));
+        lines.forEach((line) => (line.style.visibility = 'hidden'));
+      });
+      const observer = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (!entry.isIntersecting) return;
+            observer.unobserve(entry.target);
+            const lines = Array.from(entry.target.querySelectorAll<HTMLElement>('.line'));
+            lines.forEach((line, i) => setTimeout(() => (line.style.visibility = 'visible'), i * 70));
+          });
+        },
+        { threshold: 0.3 },
+      );
+      windows.forEach((el) => observer.observe(el));
+    }
+  </script>
+</BaseLayout>

@@ -1,0 +1,328 @@
+---
+title: Contrôleurs
+description: Regrouper le traitement des requêtes qui va ensemble dans des classes dont les méthodes sont appelées depuis les routes.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Les blocks de route sont pratiques pour quelques lignes de code, mais une vraie fonctionnalité, comme tout ce qui concerne les articles, les dépasse vite. Les contrôleurs regroupent cette logique dans une classe : chaque méthode publique est une *action* vers laquelle une route pointe avec une chaîne `"Class#method"`, comme `PostsController#show`.
+
+Les contrôleurs se trouvent dans `app/Controllers`. Chaque fichier `.m` sous `app/` est compilé dans votre application : un nouveau contrôleur n’a besoin que d’une route pour être joignable.
+
+## Écrire des contrôleurs
+
+### Générer un contrôleur
+
+La CLI crée l’en-tête et l’implémentation pour vous :
+
+```sh
+kamo make:controller post
+```
+
+Les noms sont mis au pluriel et suffixés : `post`, `Posts` et `posts_controller` produisent tous `app/Controllers/PostsController.h` et `PostsController.m`, avec une action `index:`. La commande affiche la ligne de route à ajouter.
+
+```objc title="app/Controllers/PostsController.h"
+#import <Kamo/Kamo.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface PostsController : KamoController
+@end
+
+NS_ASSUME_NONNULL_END
+```
+
+### Un contrôleur simple
+
+Une action reçoit le contexte de la requête et renvoie la valeur de la réponse, exactement comme un block de route :
+
+```objc title="app/Controllers/PostsController.m"
+#import "PostsController.h"
+#import "app/Models/Post.h"
+
+@implementation PostsController
+
+- (id)index:(KamoContext *)ctx {
+    NSArray *posts = [[[Post query] orderByDesc:@"created_at"] all];
+    return [ctx view:@"posts/index" with:@{@"posts": posts}];
+}
+
+- (id)show:(KamoContext *)ctx {
+    Post *post = [Post findOrFail:[ctx param:@"id"]];
+    return [ctx view:@"posts/show" with:@{@"post": post}];
+}
+
+@end
+```
+
+Faites pointer les routes vers les actions dans `start/routes.m` :
+
+```objc title="start/routes.m"
+[router get:@"/posts" action:@"PostsController#index"];
+[[router get:@"/posts/:id" action:@"PostsController#show"] as:@"posts.show"];
+```
+
+## Actions
+
+### Signature
+
+Une action est une méthode d’instance qui prend exactement un argument, le `KamoContext`, et renvoie un objet ou rien :
+
+```objc
+- (id)show:(KamoContext *)ctx;        // la valeur de retour devient la réponse
+- (void)destroy:(KamoContext *)ctx;   // la réponse est ce que l’action a écrit
+```
+
+La partie après `#` dans la route est le nom de la méthode sans les deux-points : `PostsController#show` appelle `show:`. Tout autre type de retour (un `BOOL`, un `NSInteger`) est refusé au moment de la requête avec une 500 qui explique que l’action « must return an object (id) or void ».
+
+### Valeurs de retour
+
+Ce que renvoie une action est envoyé de la même manière que la valeur de retour d’un block de route :
+
+```objc
+return @"<h1>Hello</h1>";                          // text/html (commence par "<"), sinon text/plain
+return @{@"id": post.id, @"title": post.title};    // JSON, ou property list si le client la demande
+return post;                                       // les modèles sont KamoJSONRepresentable : JSON
+return [ctx view:@"posts/show" with:@{@"post": post}];   // template rendu : text/html
+return nil;                                        // garde ce que l’action a écrit, ou 204
+```
+
+Une action peut aussi écrire directement la réponse via `ctx.response`, puis renvoyer `nil`. C’est la façon habituelle de rediriger :
+
+```objc
+- (id)store:(KamoContext *)ctx {
+    NSDictionary *data = [ctx validate:[PostValidator schema]];
+    Post *post = [Post create:data error:NULL];
+    [ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];
+    return nil;
+}
+```
+
+Si la réponse a déjà un contenu, une valeur de retour non `nil` est ignorée. Définir seulement un statut puis renvoyer une valeur fonctionne, ce qui est pratique pour les API :
+
+```objc
+[ctx.response status:201];
+return post;
+```
+
+La page [réponses](/fr/docs/responses) liste toutes les conversions et tous les helpers.
+
+### Accéder au contexte
+
+Le contexte est passé à chaque action, et les sous-classes de `KamoController` l’ont aussi dans `self.ctx`. C’est pratique dans les méthodes utilitaires privées, qui n’ont alors pas besoin de paramètre :
+
+```objc
+- (User *)currentUser {
+    return (User *)self.ctx.auth.user;
+}
+```
+
+## Résolution des contrôleurs
+
+Les routes vers des contrôleurs sont résolues à la demande, au moment de la requête, et non à l’enregistrement de la route :
+
+1. La classe est recherchée avec `NSClassFromString(@"PostsController")`.
+2. Le selector `show:` est vérifié.
+3. Une **nouvelle instance** est créée avec `alloc`/`init` pour cette requête.
+4. Pour les sous-classes de `KamoController`, `ctx` est renseigné et `beforeAction:context:` est appelé.
+5. L’action s’exécute.
+
+Comme la classe est trouvée par son nom, une faute de frappe dans une chaîne de route n’apparaît qu’au moment où cette route est appelée. Elle échoue avec une 500 dont le message, visible en mode debug et toujours dans le log, indique ce qui manque :
+
+```text
+Controller class PostController not found (route /posts -> PostController#index). Is it compiled and linked into the app?
+PostsController does not implement -shw: (route /posts/:id -> PostsController#shw)
+```
+
+Lancez `kamo routes` après avoir ajouté des routes pour vérifier les chaînes de contrôleur, et appelez une fois chaque nouvelle route en développement.
+
+### Une instance par requête
+
+Comme chaque requête reçoit son propre objet contrôleur, les variables d’instance et les propriétés peuvent sans risque porter un état propre à la requête, comme un article chargé dans `beforeAction:context:` puis utilisé par l’action. Rien n’est partagé entre les requêtes, sauf si vous le décidez (avec un `static`, un singleton ou un service de l’application). Vous pouvez surcharger `init` pour préparer ce dont vous avez besoin.
+
+### Classes simples
+
+Hériter de `KamoController` est facultatif. Toute sous-classe de `NSObject` qui possède les méthodes d’action correspondantes fonctionne comme contrôleur ; elle n’a simplement ni `self.ctx` ni le hook `beforeAction:context:`.
+
+### Espaces de noms
+
+Objective-C n’a pas d’espaces de noms : utilisez un préfixe dans le nom de classe des contrôleurs qui appartiennent à une partie de l’application. La convention est un underscore, qui garde la chaîne de route lisible :
+
+```objc
+[[[router group:^{
+    [router resource:@"users" controller:@"Admin_UsersController"];
+}] prefix:@"/admin"] as:@"admin"];
+```
+
+## Hook avant l’action
+
+`KamoController` appelle `beforeAction:context:` avant chaque action, avec le nom de l’action (`@"show"`, sans les deux-points). Renvoyez `YES` pour exécuter l’action, ou `NO` pour s’arrêter : l’action est sautée et la réponse est envoyée en l’état.
+
+Servez-vous-en pour les vérifications communes à plusieurs actions d’un même contrôleur, comme charger un enregistrement et vérifier à qui il appartient :
+
+```objc
+@implementation PostsController {
+    Post *_post;
+}
+
+- (BOOL)beforeAction:(NSString *)action context:(KamoContext *)ctx {
+    if ([@[@"edit", @"update", @"destroy"] containsObject:action]) {
+        _post = [Post findOrFail:[ctx param:@"id"]];
+        if (![_post isWrittenBy:(User *)ctx.auth.user]) {
+            KamoAbort(403, @"Only the author can change this post");
+        }
+    }
+    return YES;
+}
+
+- (id)edit:(KamoContext *)ctx {
+    return [ctx view:@"posts/edit" with:@{@"post": _post}];
+}
+
+@end
+```
+
+Quand vous renvoyez `NO`, écrivez d’abord une réponse (une redirection, une erreur) ; sinon le client reçoit une `204` vide. Lever une erreur avec `KamoAbort` ou `findOrFail` est souvent plus simple, puisque la réponse d’erreur est rendue pour vous.
+
+<Callout type="tip">`beforeAction:context:` s’exécute après tous les middlewares de route et de groupe. Pour les vérifications partagées par plusieurs contrôleurs, comme « doit être connecté », préférez un [middleware](/fr/docs/middleware) sur un groupe.</Callout>
+
+## Contrôleurs de ressource
+
+Un contrôleur de ressource possède les sept actions vers lesquelles `[router resource:controller:]` crée des routes. Générez-en un avec `--resource` :
+
+```sh
+kamo make:controller post --resource
+```
+
+```objc title="start/routes.m"
+[router resource:@"posts" controller:@"PostsController"];
+```
+
+| Méthode | URI | Action | Rôle habituel |
+|--------|-----|--------|--------------|
+| `GET` | `/posts` | `index:` | Lister les articles |
+| `GET` | `/posts/create` | `create:` | Afficher le formulaire de création |
+| `POST` | `/posts` | `store:` | Valider, créer, rediriger |
+| `GET` | `/posts/:id` | `show:` | Afficher un article |
+| `GET` | `/posts/:id/edit` | `edit:` | Afficher le formulaire de modification |
+| `PUT`, `PATCH` | `/posts/:id` | `update:` | Valider, mettre à jour, rediriger |
+| `DELETE` | `/posts/:id` | `destroy:` | Supprimer, rediriger |
+
+Vous n’avez à implémenter que les actions utilisées par vos routes ; restreignez les routes avec `only:` ou `except:` (voir [routes de ressource](/fr/docs/routing#resource-routes)).
+
+Voici la partie écriture du `PostsController` du blog d’exemple, qui montre la forme habituelle de ces actions :
+
+```objc title="app/Controllers/PostsController.m"
+/// GET /posts/create
+- (id)create:(KamoContext *)ctx {
+    return [ctx view:@"posts/create"];
+}
+
+/// POST /posts
+- (id)store:(KamoContext *)ctx {
+    NSDictionary *data = [ctx validate:[PostValidator schema]];
+    Post *post = [[Post alloc] initWithAttributes:data];
+    post.userId = ((User *)ctx.auth.user).id;
+    [self save:post];
+
+    [ctx.session flash:@"notification" value:@"Post published."];
+    [ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];
+    return nil;
+}
+
+/// PUT /posts/:id (un formulaire POST avec _method=PUT)
+- (id)update:(KamoContext *)ctx {
+    Post *post = [self ownedPost:ctx];
+    [post fill:[ctx validate:[PostValidator schema]]];
+    [self save:post];
+
+    [ctx.session flash:@"notification" value:@"Post updated."];
+    [ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];
+    return nil;
+}
+
+/// DELETE /posts/:id
+- (id)destroy:(KamoContext *)ctx {
+    NSError *error = nil;
+    if (![[self ownedPost:ctx] delete:&error]) KamoAbort(500, error.localizedDescription);
+
+    [ctx.session flash:@"notification" value:@"Post deleted."];
+    [ctx redirectToRoute:@"home" params:nil];
+    return nil;
+}
+
+#pragma mark Helpers
+
+/// L’article de l’URL, ou 404 ; 403 si l’utilisateur courant n’en est pas l’auteur.
+- (Post *)ownedPost:(KamoContext *)ctx {
+    Post *post = [Post findOrFail:[ctx param:@"id"]];
+    if (![post isWrittenBy:(User *)ctx.auth.user]) KamoAbort(403, @"Only the author can change this post");
+    return post;
+}
+
+- (void)save:(Post *)post {
+    NSError *error = nil;
+    if (![post save:&error]) KamoAbort(500, error.localizedDescription);
+}
+```
+
+`[ctx validate:]` vient de la [validation](/fr/docs/validation) : si les saisies sont invalides, il redirige vers le formulaire avec les erreurs (ou répond 422 aux clients d’API), si bien que l’action ne continue qu’avec des données propres. `findOrFail:` répond 404 quand l’enregistrement n’existe pas.
+
+### Contrôleurs d’API
+
+Pour une API JSON, renvoyez directement des modèles et des collections. Ils sont envoyés en JSON, ou en property list quand le client envoie `Accept: application/x-plist` :
+
+```objc title="app/Controllers/ApiPostsController.m"
+@implementation ApiPostsController
+
+/// GET /api/posts
+- (id)index:(KamoContext *)ctx {
+    return [[[[Post query] preload:@"author"] orderByDesc:@"created_at"] all];
+}
+
+/// GET /api/posts/:id
+- (id)show:(KamoContext *)ctx {
+    Post *post = [Post findOrFail:[ctx param:@"id"]];
+    [post load:@"author"];
+    return post;
+}
+
+@end
+```
+
+Utilisez `[[router resource:@"posts" controller:@"ApiPostsController"] apiOnly]` pour omettre les routes de formulaire `create` et `edit`.
+
+## Partager du code entre contrôleurs
+
+Les contrôleurs sont des classes ordinaires : le comportement partagé va dans une classe de base.
+
+```objc title="app/Controllers/AdminController.h"
+@interface AdminController : KamoController
+@end
+```
+
+```objc title="app/Controllers/AdminController.m"
+@implementation AdminController
+
+- (BOOL)beforeAction:(NSString *)action context:(KamoContext *)ctx {
+    ctx.locals[@"section"] = @"admin";   // visible dans toutes les vues rendues par ce contrôleur
+    return YES;
+}
+
+@end
+```
+
+```objc
+@interface Admin_UsersController : AdminController
+@end
+```
+
+Une sous-classe qui surcharge `beforeAction:context:` doit appeler `super` et respecter sa réponse :
+
+```objc
+- (BOOL)beforeAction:(NSString *)action context:(KamoContext *)ctx {
+    if (![super beforeAction:action context:ctx]) return NO;
+    // ...
+    return YES;
+}
+```

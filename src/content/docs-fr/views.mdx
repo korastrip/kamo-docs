@@ -1,0 +1,591 @@
+---
+title: Vues
+description: Écrivez vos templates HTML avec le moteur de Kamo inspiré d’Edge, avec layouts, partials, composants, helpers et erreurs de formulaire.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Les vues sortent le HTML de vos contrôleurs. Kamo fournit un moteur de templates calqué sur Edge, celui d’Adonis : les templates sont des fichiers HTML avec `{{ }}` pour l’affichage et des tags `@` pour la logique, les layouts et les composants. L’affichage est échappé pour le HTML par défaut, les erreurs indiquent le fichier et la ligne du template, et les templates sont rechargés à chaque modification en développement.
+
+Les templates se trouvent dans `resources/views` et portent l’extension `.kamo`. Une vue se désigne par son chemin sans l’extension : `posts/index` correspond à `resources/views/posts/index.kamo`.
+
+```kamo title="resources/views/posts/index.kamo"
+@layout('layouts/main')
+
+@section('content')
+  <h1>Latest posts</h1>
+
+  @each(post in posts)
+    <article>
+      <h2><a href="{{ route('posts.show', { id: post.id }) }}">{{ post.title }}</a></h2>
+      <p>{{ truncate(post.body, 140) }}</p>
+    </article>
+  @else
+    <p>No posts yet.</p>
+  @end
+@end
+```
+
+Si vous préférez écrire votre HTML en Objective-C, [KamoHTML](/fr/docs/kamo-html) est l’alternative ; les deux peuvent cohabiter dans une même application.
+
+## Mise en place
+
+Les applications créées avec `kamo new` sont déjà configurées. Le moteur est installé dans `main.m`, dans le block de démarrage :
+
+```objc title="main.m"
+int main(int argc, const char *argv[]) {
+    return KamoApplicationMain(argc, argv, ^(KamoApplication *app) {
+        KamoViewEngine *views = [app useViews];
+        [views setGlobal:@"Blog" forKey:@"appName"];
+
+        KamoRegisterMiddleware(app);
+        KamoRegisterRoutes(app.router);
+    });
+}
+```
+
+`useViews` fait quatre choses :
+
+- il crée un `KamoViewEngine` sur `resources/views`, sous `app.rootPath` ;
+- il active le cache des templates, sauf si `app.debug` est activé (les templates modifiés sont alors recompilés au rendu suivant) ;
+- il branche le helper `route()` sur `app.router` ;
+- il installe le moteur comme `app.viewRenderer`, qu’utilise `[ctx view:]`.
+
+Appelez-le après toute modification de `app.rootPath` ou `app.debug`, car il ne les lit qu’une fois. Pour ranger les templates ailleurs, utilisez `useViewsAtPath:` ; un chemin relatif est résolu par rapport à `app.rootPath`. Ensuite, `app.viewEngine` renvoie le moteur.
+
+## Rendre des vues
+
+Depuis un handler ou une action de contrôleur, rendez une vue avec `[ctx view:with:]` et renvoyez le résultat :
+
+```objc
+- (id)index:(KamoContext *)ctx {
+    NSArray *posts = [[[Post query] orderByDesc:@"created_at"] all];
+    return [ctx view:@"posts/index" with:@{@"posts": posts}];
+}
+
+- (id)create:(KamoContext *)ctx {
+    return [ctx view:@"posts/create"];   // pas de données propres
+}
+```
+
+La vue est rendue immédiatement et renvoyée sous forme d’`id<KamoRenderable>`, envoyé en `text/html`. Si le rendu échoue, `[ctx view:]` lève une 500 (voir [erreurs](#errors)).
+
+### Ce qu’une vue peut voir
+
+Une vue rendue via le contexte reçoit, de la priorité la plus basse à la plus haute :
+
+1. les globales du moteur, définies avec `[views setGlobal:forKey:]` ;
+2. `app.viewGlobals`, un dictionnaire porté par l’application ;
+3. `ctx.locals`, rempli par les middlewares pendant la requête (le jeton CSRF, les messages flash, l’utilisateur courant...) ;
+4. le dictionnaire que vous passez à `view:with:`.
+
+Une clé définie à un niveau supérieur masque la même clé aux niveaux inférieurs. Les deux types de globales doivent être remplis au démarrage et ne plus changer pendant que le serveur tourne.
+
+### Générer des vues
+
+```sh
+kamo make:view posts/show
+```
+
+Cette commande crée `resources/views/posts/show.kamo` (`posts.show` fonctionne aussi), qui étend déjà le layout principal :
+
+```kamo title="resources/views/posts/show.kamo"
+@layout('layouts/main')
+
+@section('title')Show@end
+
+@section('content')
+  <h1>Show</h1>
+@end
+```
+
+### Rendre une vue hors d’une requête
+
+Le moteur fonctionne seul, ce qui sert dans les tests, les emails ou les outils en ligne de commande :
+
+```objc
+KamoViewEngine *engine = [[KamoViewEngine alloc] initWithViewsPath:@"/srv/blog/resources/views"];
+NSError *error = nil;
+NSString *html = [engine renderView:@"emails/welcome" withData:@{@"user": user} error:&error];
+if (!html) {
+    KamoLogError(@"%@", error.localizedDescription);
+}
+
+NSString *line = [engine renderString:@"Hello {{ name }}!" withData:@{@"name": @"Ana"} error:&error];
+```
+
+`renderString:withData:error:` compile la source à chaque appel (elle n’est jamais mise en cache) ; les includes, layouts et composants qu’elle utilise sont quand même cherchés dans `viewsPath`. `viewExists:` indique si un fichier de vue existe.
+
+## Afficher des données
+
+### Affichage échappé
+
+`{{ }}` évalue une expression et l’affiche, échappée pour le HTML (`&`, `<`, `>`, `"` et `'`) : le contenu saisi par les utilisateurs est donc sûr par défaut.
+
+```kamo
+<h1>{{ post.title }}</h1>
+<p>Written by {{ post.author.name }}</p>
+```
+
+Les valeurs qui sont déjà du HTML sont affichées telles quelles : les nœuds KamoHTML, les valeurs `KamoViewSafeString` (ce que renvoie `safe()`) et `csrfField`.
+
+### Affichage brut
+
+Les triples accolades affichent sans échapper. Ne les utilisez que pour du HTML que vous avez produit ou nettoyé vous-même :
+
+```kamo
+<div class="body">{{{ post.bodyHTML }}}</div>
+```
+
+### Commentaires
+
+Les commentaires de template sont retirés de la sortie, contrairement aux commentaires HTML :
+
+```kamo
+{{-- Ceci n’arrive jamais jusqu’au navigateur. --}}
+```
+
+Les expressions placées dans un commentaire HTML (`<!-- {{ x }} -->`) sont quand même évaluées et envoyées.
+
+### Afficher accolades et tags tels quels
+
+Quand un framework côté client utilise aussi `{{ }}`, préfixez-les d’un `@` pour les afficher tels quels. `@@` fait de même pour les tags :
+
+```kamo
+<div id="app">@{{ message }}</div>   {{-- affiche {{ message }} --}}
+<code>@@if</code>                    {{-- affiche @if --}}
+```
+
+### Comment les valeurs sont affichées
+
+| Valeur | Sortie |
+|-------|--------|
+| `nil`, `NSNull` | rien |
+| entiers | `42` |
+| doubles | la forme la plus courte qui se relit à l’identique : `0.5`, `3`, `0.30000000000000004` |
+| booléens, y compris les propriétés `BOOL` | `true` / `false` |
+| `NSDate` | `yyyy-MM-dd HH:mm:ss` dans le fuseau horaire du moteur |
+| tableaux | éléments joints par `,` |
+| `KamoRenderable` | son `renderHTML`, non échappé |
+| tout le reste | sa `-description`, échappée |
+
+## Expressions
+
+Les expressions ressemblent à du JavaScript.
+
+**Littéraux** : chaînes `'simples'` et `"doubles"` (avec les échappements `\n`, `\t`, `\\`, `\'`, `\"`, `\uXXXX`), nombres (`12`, `1.5`), `true`, `false`, `null` (ou `nil` et `undefined`), tableaux `[1, 2]` et dictionnaires `{ title: 'x', 'data-id': 3, post }`, où un `post` seul est un raccourci pour `post: post`.
+
+**Chemins** : `post.title`, `post.author.name`, `items[0]`, `user['name']`. `post?.title` est accepté et se comporte comme `post.title`. Une lecture ne lève jamais d’exception : une clé absente, une valeur `nil` ou un index hors limites donnent `nil`. Les dictionnaires sont lus avec `objectForKey:`, les autres objets par key-value coding : toute propriété ou tout getter sans argument est donc accessible (`user.fullName`). `length` et `count` fonctionnent sur les tableaux, ensembles, dictionnaires et chaînes. Les clés des familles de gestion mémoire (`init...`, `copy...`, `new...`, `release`, `dealloc`...) sont refusées et donnent `nil`.
+
+**Opérateurs**, de la priorité la plus basse à la plus haute :
+
+| Opérateurs | Remarques |
+|-----------|-------|
+| `a ? b : c` | Ternaire. |
+| `??` | Coalescence de `nil` : `{{ post.subtitle ?? 'No subtitle' }}`. |
+| `\|\|`, `or` | Renvoie l’un de ses opérandes, comme en JavaScript : `{{ title \|\| 'Untitled' }}`. |
+| `&&`, `and` | Idem. |
+| `==`, `!=`, `===`, `!==` | `==` est souple (`5 == '5'` est vrai, `nil` est égal à `NSNull`) ; `===` utilise `isEqual:`. |
+| `<`, `>`, `<=`, `>=` | Comparaison. |
+| `+`, `-` | `+` concatène dès qu’un des deux côtés est une chaîne. |
+| `*`, `/`, `%` | `7 / 2` vaut `3.5` ; sinon, l’arithmétique entière reste entière. |
+| `!`, `not`, `-` et `+` unaires | |
+
+En arithmétique, `nil` et `NSNull` valent 0 et les chaînes numériques sont converties ; toute autre valeur, ainsi que la division par zéro, provoque une erreur de rendu.
+
+**Appels** : `name(arguments)` appelle un [helper](#helpers). On ne peut pas appeler de méthodes sur les objets ; accédez plutôt aux getters sous forme de chemins.
+
+**Valeur de vérité** : `nil`, `NSNull`, `NO`, `0`, la chaîne vide et les collections vides sont faux. Tout le reste est vrai, y compris la chaîne `"0"`.
+
+## Conditions
+
+```kamo
+@if(post.published)
+  <span class="badge">Published</span>
+@elseif(post.scheduledAt)
+  <span class="badge">Scheduled</span>
+@else
+  <span class="badge">Draft</span>
+@end
+
+@unless(user)
+  <a href="{{ route('login') }}">Log in</a>
+@end
+```
+
+`@unless` est l’inverse de `@if` et accepte aussi un `@else`.
+
+## Boucles
+
+`@each` parcourt une collection. Le `@else` facultatif s’affiche quand elle est vide ou `nil` :
+
+```kamo
+<ul>
+  @each(comment in post.comments)
+    <li>{{ comment.body }}</li>
+  @else
+    <li>No comments yet.</li>
+  @end
+</ul>
+```
+
+Un second nom reçoit la clé pour les dictionnaires, ou l’index pour les tableaux :
+
+```kamo
+@each((count, tag) in tagCounts)
+  <li>{{ tag }}: {{ count }}</li>
+@end
+```
+
+`@each` parcourt les tableaux, les ensembles ordonnés, les ensembles, les dictionnaires (clés triées quand ce sont toutes des chaînes) et tout ce qui se conforme à `NSFastEnumeration`. `nil` et `NSNull` comptent comme vides ; toute autre valeur provoque une erreur de rendu. Combinez-le avec `range()` pour compter :
+
+```kamo
+@each(page in range(1, posts.lastPage))
+  <a href="?page={{ page }}">{{ page }}</a>
+@end
+```
+
+### La variable de boucle
+
+Dans une boucle, `$loop` décrit l’itération en cours :
+
+| Propriété | Valeur |
+|----------|-------|
+| `$loop.index` | Position, à partir de 0. |
+| `$loop.first`, `$loop.last` | Premier ou dernier élément. |
+| `$loop.length` (alias `$loop.total`) | Nombre d’éléments. |
+| `$loop.isOdd`, `$loop.isEven` | D’après la position comptée à partir de 1 : la première ligne est impaire. |
+| `$loop.parent` | Le `$loop` de la boucle englobante dans les boucles imbriquées, ou `nil`. |
+
+```kamo
+@each(post in posts)
+  <tr class="{{ $loop.isOdd ? 'bg-gray-50' : '' }}">
+    <td>{{ $loop.index + 1 }}</td>
+    <td>{{ post.title }}</td>
+  </tr>
+@end
+```
+
+## Variables
+
+`@set` affecte une variable. Si elle existe déjà dans une portée englobante, c’est celle-là qui est mise à jour, ce qui permet aux compteurs de traverser les boucles ; sinon, elle est définie dans la portée courante :
+
+```kamo
+@set('drafts', 0)
+@each(post in posts)
+  @if(!post.published)
+    @set('drafts', drafts + 1)
+  @end
+@end
+<p>{{ drafts }} drafts</p>
+```
+
+## Layouts
+
+La plupart des pages partagent un squelette. Placez-le dans un layout et marquez les parties variables avec `@yield` :
+
+```kamo title="resources/views/layouts/main.kamo"
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>@yield('title', appName)</title>
+    <link rel="stylesheet" href="{{ asset('css/app.css') }}">
+  </head>
+  <body>
+    @include('partials/nav')
+    <main>
+      @yield('content')
+    </main>
+    @section('footer')
+      <footer>Made with Kamo</footer>
+    @end
+  </body>
+</html>
+```
+
+Une page déclare son layout avec `@layout` et remplit les sections :
+
+```kamo title="resources/views/posts/show.kamo"
+@layout('layouts/main')
+
+@section('title'){{ post.title }}@end
+
+@section('content')
+  <article>
+    <h1>{{ post.title }}</h1>
+    <div>{{ nl2br(post.body) }}</div>
+  </article>
+@end
+```
+
+Comment les morceaux s’assemblent :
+
+- `@yield('content')` affiche la section `content` de la vue enfant, ou rien.
+- `@yield('title', appName)` affiche une valeur par défaut quand l’enfant n’a pas cette section. Cette valeur est une expression, et elle est échappée.
+- Une `@section` dans un layout est une section avec un contenu par défaut : elle s’affiche telle quelle, sauf si l’enfant définit une section du même nom, qui la remplace. Ci-dessus, n’importe quelle page peut redéfinir `footer`.
+- Dans une vue qui utilise `@layout`, seuls les `@section` et `@set` de premier niveau comptent. Le reste du contenu de premier niveau est ignoré : gardez donc tout à l’intérieur des sections.
+- `@layout` doit être au premier niveau, une seule fois par vue.
+- Les layouts peuvent eux-mêmes avoir un layout : un `layouts/admin` peut étendre `layouts/main` et remplir sa section `content` avec une barre latérale et son propre `@yield('content')`.
+
+Les sections courtes tiennent sur une ligne, comme dans `@section('title')Posts@end`.
+
+## Partials
+
+`@include` rend une autre vue sur place, avec accès aux variables courantes. C’est l’outil adapté aux morceaux de balisage réutilisés d’une page à l’autre, comme une barre de navigation ou un formulaire commun aux pages de création et d’édition :
+
+```kamo
+@include('partials/nav')
+@include('posts/form', { action: route('posts.store'), submit: 'Publish' })
+```
+
+Le second argument, facultatif, ajoute des variables pour cet include. Les includes partagent la portée de l’appelant, y compris `$loop` dans une boucle. Ils peuvent s’imbriquer jusqu’à 64 niveaux (pour détecter une récursion accidentelle).
+
+## Composants
+
+Les composants sont des templates réutilisables qui ont leurs propres entrées, comme une carte ou un champ de formulaire. Contrairement aux partials, ils sont **isolés** : un composant ne voit que ses props, les globales du moteur et le contenu que vous lui passez, ce qui le rend prévisible partout où vous l’utilisez.
+
+Les composants sont des vues ordinaires, rangées par convention dans `resources/views/components` :
+
+```kamo title="resources/views/components/card.kamo"
+<article class="card {{ highlighted ? 'card-highlighted' : '' }}">
+  <h2>{{ title }}</h2>
+  {{ $slot }}
+  @if($slots.footer)
+    <footer>{{ $slots.footer }}</footer>
+  @end
+</article>
+```
+
+Rendez-le avec `@component`, en passant les props dans un dictionnaire. Le corps devient `$slot` :
+
+```kamo
+@component('components/card', { title: post.title, highlighted: $loop.first })
+  <p>{{ truncate(post.body, 140) }}</p>
+
+  @slot('footer')
+    <a href="{{ route('posts.show', { id: post.id }) }}">Read more</a>
+  @end
+@end
+```
+
+Dans le composant :
+
+| Variable | Contenu |
+|----------|---------|
+| chaque prop | `title`, `highlighted`... sous forme de variables |
+| `$props` | le dictionnaire des props, pour celles qui peuvent être absentes : `$props.type` |
+| `$slot` | le corps rendu (aussi `$slots.main`), déjà en HTML |
+| `$slots` | les slots nommés : `$slots.footer` |
+
+Le corps et les slots sont rendus dans la portée de l’**appelant** : ils peuvent donc utiliser ses variables, comme `post` ci-dessus. `@slot` doit se trouver directement dans le corps du `@component`. `$slot` et les slots sont du HTML : `{{ $slot }}` les affiche donc sans les échapper.
+
+### Composants sans corps
+
+`@!component` rend un composant sans corps ni `@end` :
+
+```kamo
+@!component('components/field', { name: 'title', label: 'Title', value: old('title', post.title), error: error('title') })
+```
+
+La forme `@!` fonctionne aussi pour `@section` (une section vide, qui masque le contenu par défaut d’un layout) et `@slot`.
+
+## Formulaires, validation et messages flash
+
+KamoView fonctionne avec les modules [session](/fr/docs/sessions), [CSRF](/fr/docs/csrf) et [validation](/fr/docs/validation). Quand un formulaire échoue à la validation, l’utilisateur est redirigé vers la page précédente avec les erreurs et ses anciennes saisies dans des messages flash, que lisent ces tags et helpers :
+
+```kamo
+<form method="POST" action="{{ route('posts.store') }}">
+  {{ csrfField }}
+
+  <label for="title">Title</label>
+  <input id="title" name="title" value="{{ old('title') }}" class="{{ hasError('title') ? 'invalid' : '' }}">
+  @error('title')
+    <p class="error">{{ $message }}</p>
+  @end
+
+  <label for="body">Body</label>
+  <textarea id="body" name="body">{{ old('body') }}</textarea>
+  @error('body')
+    @each(message in $messages)
+      <p class="error">{{ message }}</p>
+    @end
+  @end
+
+  <button>Publish</button>
+</form>
+```
+
+- `{{ csrfField }}` affiche le champ caché `_csrf` dont chaque formulaire a besoin quand la protection CSRF est active. `csrfField()` fait la même chose sous forme de helper, et `csrfToken` contient le jeton seul, pour une balise `<meta>` ou du JavaScript.
+- `@error('field')` affiche son corps quand le champ a des erreurs, avec `$message` (la première) et `$messages` (toutes). Il accepte un `@else`.
+- `old('field', default)` renvoie la valeur envoyée précédemment, ou la valeur par défaut (une chaîne vide si elle est omise). Les champs imbriqués utilisent des chemins pointés : `old('address.city')`, `old('tags.0')`.
+- `hasError('field')`, `error('field')` et `errors('field')` renvoient respectivement un booléen, le premier message et tous les messages. Les clés d’erreur sont des chemins pointés à plat : `error('address.city')`.
+
+Pour les messages ponctuels, `@flashMessage` s’affiche quand une clé flash est définie, avec sa valeur dans `$message` :
+
+```kamo
+@flashMessage('notification')
+  <p class="notice">{{ $message }}</p>
+@end
+```
+
+```objc
+[ctx.session flash:@"notification" value:@"Post published."];
+[ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];
+```
+
+Ces variables sont placées dans `ctx.locals` par les middlewares de sécurité et de validation :
+
+| Variable | Contenu |
+|----------|---------|
+| `csrfToken`, `csrfField` | Le jeton CSRF et le champ caché prêt à l’emploi. |
+| `flash` (alias `flashMessages`) | Les messages flash de la requête précédente, un dictionnaire vide s’il n’y en a pas. |
+| `flash.errors` | Les erreurs de validation : nom de champ pointé à plat associé à un tableau de messages. |
+| `flash.old` | Les données envoyées, imbriquées comme à l’envoi, sans les mots de passe ni `_csrf`. |
+| `old` | `flash.old`, ou un dictionnaire vide. |
+| `session`, `auth`, `user` | La session, l’objet d’authentification et l’utilisateur connecté (absent quand personne n’est connecté). |
+
+Pour rendre directement un formulaire avec des erreurs au lieu de rediriger, passez-les dans une variable `errors` de même forme que `flash.errors` ; `@error` et les helpers y regardent aussi.
+
+## Helpers
+
+| Helper | Résultat |
+|--------|--------|
+| `upper(s)`, `lower(s)` | Changement de casse. |
+| `capitalize(s)` | Première lettre en majuscule. |
+| `truncate(s, n, suffix = '...')` | Les `n` premiers caractères suivis du suffixe, si la chaîne est plus longue. Ne coupe jamais un caractère en deux. |
+| `nl2br(s)` | Échappe `s` et transforme les retours à la ligne en `<br>`. |
+| `json(value)` | Du JSON aux clés triées, avec `<`, `>`, `&` et `'` échappés : `{{{ json(x) }}}` est donc sûr dans un `<script>`. |
+| `default(value, fallback)` | `fallback` quand `value` vaut `nil` ou une chaîne vide ; `0` et `false` sont conservés. |
+| `length(value)` | Nombre d’éléments d’une collection ou longueur d’une chaîne ; 0 pour `nil`. |
+| `join(items, separator = ', ')` | Les éléments formatés et joints. |
+| `date(value, format = 'yyyy-MM-dd HH:mm:ss')` | Formate une `NSDate`, un timestamp Unix ou une chaîne ISO-8601 avec un motif `NSDateFormatter`. |
+| `range(start, end)` | Les entiers de `start` à `end`, inclus, en ordre décroissant si besoin. |
+| `route(name, params)` | L’URL d’une route nommée, comme `urlFor:params:` (voir [routage](/fr/docs/routing#named-routes)). |
+| `asset(path)` | `/path`, pour les fichiers de `public/` ; les URL complètes sont renvoyées telles quelles. |
+| `safe(value)`, `raw(value)` | Marque une chaîne comme HTML, pour que `{{ }}` ne l’échappe pas. |
+| `old(field, default = '')` | Ancienne saisie après une validation échouée. |
+| `hasError(field)`, `error(field)`, `errors(field)` | Erreurs de validation d’un champ. |
+| `csrfField()` | Le champ caché CSRF. |
+
+```kamo
+<script>window.post = {{{ json(post) }}}</script>
+<time>{{ date(post.createdAt, 'MMM d, yyyy') }}</time>
+<p>{{ default(user.bio, 'No bio yet.') }}</p>
+```
+
+Les dates utilisent la locale `en_US_POSIX` et `engine.timeZone`, qui vaut par défaut le fuseau horaire du système. Définissez-le au démarrage pour afficher les dates dans un fuseau fixe :
+
+```objc
+views.timeZone = [NSTimeZone timeZoneWithName:@"Europe/Paris"];
+```
+
+### Helpers personnalisés
+
+Enregistrez vos propres helpers sur le moteur au démarrage. Un helper reçoit ses arguments dans un tableau, les arguments `nil` y figurant sous forme de `NSNull`, et renvoie une valeur :
+
+```objc
+[views registerHelper:@"money" block:^id(NSArray *args, KamoViewHelperContext *context) {
+    double cents = [args.firstObject doubleValue];
+    return [NSString stringWithFormat:@"%.2f €", cents / 100];
+}];
+```
+
+```kamo
+<p>{{ money(order.totalCents) }}</p>
+```
+
+Une chaîne renvoyée est échappée comme n’importe quelle valeur. Pour renvoyer du balisage, enveloppez-le dans une `KamoViewSafeString`, ou renvoyez n’importe quel `KamoRenderable` :
+
+```objc
+[views registerHelper:@"icon" block:^id(NSArray *args, KamoViewHelperContext *context) {
+    NSString *name = [args.firstObject description];
+    NSString *svg = [NSString stringWithFormat:@"<svg class=\"icon\"><use href=\"/icons.svg#%@\"></use></svg>", name];
+    return [KamoViewSafeString stringWithString:svg];
+}];
+```
+
+Le `KamoViewHelperContext` lit les variables du template comme le ferait le template lui-même, ce qui permet à un helper d’utiliser les données de la requête sans argument :
+
+```objc
+[views registerHelper:@"isCurrentUser" block:^id(NSArray *args, KamoViewHelperContext *context) {
+    User *user = [context valueForVariable:@"user"];
+    id authorId = [args.firstObject isKindOfClass:[NSNull class]] ? nil : args.firstObject;
+    return @(user != nil && [authorId isEqual:user.id]);
+}];
+```
+
+Pour signaler un problème, levez une exception : elle devient une erreur de rendu à la ligne qui a appelé le helper. Enregistrer un helper sous le nom d’un helper intégré remplace ce dernier. Un template qui appelle un helper inexistant échoue avec `unknown helper 'name'`.
+
+### Globales
+
+Les valeurs dont tous les templates ont besoin, comme le nom de l’application, sont des globales du moteur :
+
+```objc
+[views setGlobal:@"Blog" forKey:@"appName"];
+[views setGlobal:nil forKey:@"appName"];   // la supprime
+```
+
+Les globales passent après les données du rendu : une variable du même nom l’emporte sur elles. Enregistrez helpers et globales avant le démarrage du serveur.
+
+## Syntaxe des tags
+
+Quelques règles s’appliquent à tous les tags :
+
+- `@end` ferme n’importe quel bloc. Les alias `@endif`, `@endeach`, `@endunless`, `@endsection`, `@endcomponent`, `@endslot` et `@enderror` sont aussi acceptés.
+- Les espaces sont permis avant les parenthèses, `@if (user)`, et les arguments peuvent s’étendre sur plusieurs lignes.
+- Les tags fonctionnent partout, même au milieu d’une ligne de texte : `@if(user)Hi@else Hello@end`.
+- Un `@mot` qui n’est pas un tag, comme `@media`, `@import` ou `me@example.com`, reste du texte. C’est aussi le cas d’un tag qui attend des arguments mais n’est pas suivi d’une `(` (`@section of the page`).
+- Une ligne qui ne contient qu’un tag, ou qu’un `{{-- commentaire --}}`, disparaît entièrement avec son retour à la ligne : les tags ne laissent pas de lignes vides. `@include`, `@yield` et `@!component` seuls sur leur ligne sont remplacés par leur sortie, sans l’indentation de la ligne.
+
+## Cache et rechargement
+
+Les templates sont compilés une fois puis mis en cache. Avec `useViews`, le cache est désactivé quand `app.debug` est activé : chaque rendu vérifie la date de modification et la taille du template, et le recompile s’il a changé. Modifiez un template, rechargez la page, et la modification est là, sans redémarrer `kamo serve`.
+
+En production (`app.debug` désactivé), les templates sont compilés une fois par processus : déployez donc les nouveaux templates avec un redémarrage. Vous pouvez aussi piloter ce comportement vous-même :
+
+```objc
+views.cacheEnabled = NO;   // toujours vérifier si les fichiers ont changé
+[views clearCache];        // oublier tous les templates compilés
+```
+
+`compileView:error:` compile une vue sans la rendre. Appelez-la au démarrage pour qu’un déploiement contenant un template cassé échoue tout de suite plutôt qu’à la première requête :
+
+```objc
+NSError *error = nil;
+for (NSString *name in @[@"layouts/main", @"posts/index", @"posts/show"]) {
+    if (![views compileView:name error:&error]) {
+        [NSException raise:@"TemplateError" format:@"%@", error.localizedDescription];
+    }
+}
+```
+
+Levée depuis le block de démarrage, l’exception affiche une ligne `error:` et termine le processus avec le statut 1 (voir [erreurs au démarrage](/fr/docs/errors#boot-errors)).
+
+## Erreurs
+
+Les méthodes de rendu renvoient `nil` et remplissent une `NSError` dans le domaine `KamoViewErrorDomain` :
+
+| Code | Quand |
+|------|------|
+| `KamoViewErrorNotFound` | Le fichier de vue n’existe pas, ou son nom contient `..` ou est absolu. |
+| `KamoViewErrorSyntax` | Une erreur de syntaxe dans un template ou une expression : un tag non fermé, un `@end` manquant, un `@else` isolé. |
+| `KamoViewErrorRender` | Une erreur à l’exécution : helper inconnu, exception dans un helper, valeur impossible à parcourir, division par zéro, includes imbriqués sur plus de 64 niveaux. |
+
+Le message commence par le fichier et la ligne, suivis de la chaîne d’includes, de composants et de layouts traversés :
+
+```text
+partials/sidebar.kamo:12: unknown helper 'popularTags'
+  in layouts/main.kamo:18
+  in posts/index.kamo:3
+```
+
+`error.userInfo[KamoViewErrorFileKey]` et `[KamoViewErrorLineKey]` contiennent l’emplacement le plus interne.
+
+Via `[ctx view:]`, un échec lève une `KamoHTTPException` 500 dont le message est `Cannot render view "posts/index": ` suivi de cette description. En mode debug, vous la voyez sur la page d’erreur ; en production, le visiteur reçoit une page 500 générique.
+
+<Callout type="warning">En production, la cause d’une erreur de template n’est pas affichée, et la gestion d’erreurs par défaut ne la journalise pas non plus (seule apparaît la ligne de la requête avec son statut 500). Vérifiez les templates avec `compileView:error:` au démarrage, et utilisez un [`errorHandler`](/fr/docs/errors#customising-error-responses) si vous voulez retrouver ces échecs dans vos logs.</Callout>
+
+## Sûreté multithread
+
+Un même moteur fait des rendus sur de nombreux threads à la fois : les templates compilés sont immuables et le cache est protégé par un verrou. Configurez le moteur (helpers, globales, routeur, fuseau horaire, extension) au démarrage, avant le lancement du serveur, et n’y touchez plus ensuite. `fileExtension` (par défaut `kamo`) change l’extension des fichiers de template.

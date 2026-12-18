@@ -1,0 +1,254 @@
+---
+title: Gestion des erreurs et logs
+description: Terminez des requêtes avec des erreurs HTTP, contrôlez le rendu des erreurs, gérez les échecs au démarrage et écrivez des logs.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Quand quelque chose tourne mal pendant une requête, Kamo le transforme en réponse d’erreur au lieu de faire planter le processus. Vous terminez volontairement une requête en levant une exception HTTP avec `KamoAbort` ; tout ce que vous n’aviez pas prévu devient une erreur 500. Dans les deux cas, le client reçoit du JSON ou une page HTML selon ce qu’il accepte, avec les détails en développement et sans en production.
+
+## Lever des erreurs HTTP
+
+`KamoAbort` termine la requête en cours avec un code de statut et un message. La fonction ne rend jamais la main : vous pouvez donc l’utiliser n’importe où, dans un handler, un contrôleur, une méthode de modèle appelée depuis un contrôleur, ou un middleware.
+
+```objc
+- (id)edit:(KamoContext *)ctx {
+    Post *post = [Post findOrFail:[ctx param:@"id"]];
+    if (![post isWrittenBy:(User *)ctx.auth.user]) {
+        KamoAbort(403, @"Only the author can change this post");
+    }
+    return [ctx view:@"posts/edit" with:@{@"post": post}];
+}
+```
+
+Passez `nil` comme message pour utiliser la phrase de statut standard (`Forbidden`, `Not Found`…). Les méthodes de l’ORM comme `findOrFail:` lèvent une 404 de la même façon quand l’enregistrement n’existe pas.
+
+### Exceptions avec un payload
+
+`KamoAbort` lève une `KamoHTTPException`. Levez-en une vous-même pour y joindre un payload lisible par une machine, qui est fusionné dans les réponses d’erreur JSON :
+
+```objc
+@throw [KamoHTTPException exceptionWithStatus:409
+                                      message:@"This email is already registered"
+                                      payload:@{@"code": @"E_EMAIL_TAKEN"}];
+```
+
+```json
+{"error": {"status": 409, "message": "This email is already registered", "code": "E_EMAIL_TAKEN"}}
+```
+
+`statusCode` et `payload` sont lisibles sur l’exception, et son nom est `KamoHTTPExceptionName`. Un statut en dehors de 100-599 est traité comme un 500.
+
+<Callout type="note">Lever des exceptions à travers votre code ne pose pas de problème : Kamo et les applications qu’il génère sont compilés avec `-fobjc-arc-exceptions`, ARC libère donc correctement les objets pendant la remontée de l’exception.</Callout>
+
+### Exceptions imprévues
+
+Toute autre exception (une `NSRangeException` levée par un tableau, une assertion qui échoue, n’importe quel objet lancé) devient une `500 Internal Server Error`. Elle est aussi journalisée au niveau error avec la requête, et sa pile d’appels au niveau debug :
+
+```text
+2026-12-18T20:30:00Z ERROR GET /posts/7 -> 500 NSRangeException: *** -[__NSArrayI objectAtIndex:]: index 3 beyond bounds [0 .. 2]
+```
+
+Le processus continue de tourner : une requête en échec ne fait jamais tomber le serveur.
+
+## Rendu des erreurs
+
+Les exceptions sont interceptées dans le pipeline de middlewares, au niveau où elles se produisent. La réponse d’erreur est écrite dans le même `ctx.response`, et chaque middleware qui a déjà appelé `next()` exécute quand même son code « après » : la session est enregistrée, la requête est journalisée. Les en-têtes et cookies définis avant l’erreur sont conservés ; le corps, un éventuel fichier et l’en-tête `Location` sont effacés.
+
+Kamo choisit ensuite comment produire la réponse, dans cet ordre :
+
+1. Si l’exception adopte `KamoSelfRenderingException`, elle produit elle-même la réponse et rien d’autre n’y touche.
+2. Sinon, le statut vient d’une `KamoHTTPException`, ou vaut 500 pour tout le reste.
+3. `app.errorHandler`, si vous en avez défini un, a l’occasion d’écrire la réponse.
+4. S’il ne l’a pas fait, la réponse d’erreur JSON ou HTML par défaut est écrite.
+
+### Erreurs JSON
+
+Quand la requête attend du JSON (`Accept` préfère `application/json`, ou `X-Requested-With: XMLHttpRequest` est présent), l’erreur est un objet JSON ; un client qui demande une property list reçoit la même structure sous forme de plist :
+
+```json
+{"error": {"status": 404, "message": "Cannot GET /api/postz"}}
+```
+
+### Erreurs HTML
+
+Sinon, le client reçoit une petite page HTML autonome, dont le titre est le statut (`404 Not Found`) et qui affiche le message. Les navigateurs, ainsi que `curl` sans en-tête `Accept`, reçoivent cette page.
+
+<Callout type="tip">Testez les erreurs de votre API avec `curl -H 'Accept: application/json'`, sinon c’est la page HTML que vous verrez.</Callout>
+
+### Mode debug
+
+`app.debug` détermine ce qu’une réponse d’erreur révèle. Sa valeur vient de `APP_DEBUG` dans `.env`, et il est activé par défaut sauf si `KAMO_ENV=production` :
+
+```dotenv title=".env"
+KAMO_ENV=development
+APP_DEBUG=true
+```
+
+| | Debug activé | Debug désactivé |
+|---|---|---|
+| `KamoAbort(404, @"Post not found")` | message affiché | message affiché |
+| `KamoAbort(500, @"...")` | message affiché | `Internal Server Error` |
+| exception imprévue | sa raison, son nom (`"exception"`) et la pile d’appels (`"stack"`) | `Internal Server Error` |
+
+Les messages des erreurs 4xx sont toujours affichés : rédigez-les pour vos utilisateurs. La raison d’une erreur 500 est masquée en production, car elle contient souvent des détails internes (SQL, chemins de fichiers). Ne faites jamais tourner la production avec `APP_DEBUG=true`.
+
+## Personnaliser les réponses d’erreur
+
+Définissez `app.errorHandler` au démarrage pour produire vous-même les réponses d’erreur. Il reçoit le contexte, le code de statut final et l’exception, et renvoie `YES` s’il a écrit la réponse, ou `NO` pour laisser Kamo écrire celle par défaut. Au moment où il s’exécute, le statut est déjà défini et le corps a été effacé.
+
+Un usage typique : des pages d’erreur HTML aux couleurs de votre site, en gardant le JSON par défaut pour les clients d’API.
+
+```objc title="main.m"
+app.errorHandler = ^BOOL(KamoContext *ctx, NSInteger status, id exception) {
+    if (ctx.request.wantsJSON || ctx.request.wantsPlist) return NO;
+
+    NSString *view = status == 404 ? @"errors/not_found" : (status >= 500 ? @"errors/server_error" : nil);
+    if (view == nil) return NO;
+
+    [ctx.response html:[ctx view:view with:@{@"status": @(status)}]];
+    return YES;
+};
+```
+
+Gardez le handler simple : s’il lève une exception (un template manquant, par exemple), Kamo abandonne et répond un `500 Internal Server Error` en texte brut. Le handler s’exécute aussi pour les erreurs survenues avant le routage, comme les 404 ; `ctx.route` vaut alors `nil` et les middlewares de route ne se sont pas exécutés. Les valeurs que les middlewares globaux ont placées dans `ctx.locals`, comme le jeton CSRF ou l’utilisateur courant, sont disponibles dans la vue.
+
+Le handler est aussi l’endroit où journaliser les erreurs que Kamo ne journalise pas lui-même. Les exceptions imprévues sont journalisées, mais pas les `KamoHTTPException`, y compris la 500 levée quand une [vue n’arrive pas à se rendre](/fr/docs/views#errors) :
+
+```objc
+app.errorHandler = ^BOOL(KamoContext *ctx, NSInteger status, id exception) {
+    if (status >= 500 && [exception isKindOfClass:[KamoHTTPException class]]) {
+        KamoLogError(@"%@ %@ -> %ld %@", ctx.request.method, ctx.request.path, (long)status, [exception reason]);
+    }
+    return NO;
+};
+```
+
+Ne définissez le handler d’erreurs qu’au démarrage : comme le routeur, il est lu de façon concurrente une fois le serveur lancé.
+
+## Exceptions qui produisent leur propre réponse
+
+Pour une erreur qui exige une réponse particulière, comme une redirection, un en-tête précis ou une page dédiée, créez une classe d’exception qui adopte `KamoSelfRenderingException`. Quand elle est levée, Kamo appelle sa méthode `renderInContext:` et ne fait rien d’autre : pas de changement de statut, pas d’effacement du corps, pas d’`errorHandler`.
+
+C’est ainsi que la [validation](/fr/docs/validation) répond 422 aux clients d’API et renvoie les navigateurs vers le formulaire. Voici une exception pour une limite de débit atteinte :
+
+```objc
+@interface RateLimitExceeded : NSException <KamoSelfRenderingException>
+@property (nonatomic) NSInteger retryAfter;
++ (instancetype)exceptionRetryingAfter:(NSInteger)seconds;
+@end
+
+@implementation RateLimitExceeded
+
++ (instancetype)exceptionRetryingAfter:(NSInteger)seconds {
+    RateLimitExceeded *exception = [[self alloc] initWithName:@"RateLimitExceeded"
+                                                       reason:@"Too many requests"
+                                                     userInfo:nil];
+    exception.retryAfter = seconds;
+    return exception;
+}
+
+- (void)renderInContext:(KamoContext *)ctx {
+    ctx.response.body = nil;
+    ctx.response.filePath = nil;
+    [[ctx.response status:429] header:@"Retry-After" value:@(self.retryAfter).stringValue];
+    if (ctx.request.wantsJSON) {
+        [ctx.response json:@{@"error": @{@"status": @429, @"message": self.reason}}];
+    } else {
+        [ctx.response html:@"<h1>Slow down</h1><p>Please try again in a minute.</p>"];
+    }
+}
+
+@end
+```
+
+```objc
+@throw [RateLimitExceeded exceptionRetryingAfter:60];
+```
+
+Comme rien n’est réinitialisé pour vous, `renderInContext:` doit écrire la réponse complète, en partant d’un corps vide comme ci-dessus. Si elle lève une exception, le client reçoit une 500 en texte brut.
+
+## Erreurs au démarrage
+
+Le code qui s’exécute avant le démarrage du serveur (enregistrement des middlewares et des routes, mise en place des vues et de la base de données) peut lui aussi échouer : un motif de route mal formé, une expression `where:` invalide, une `APP_KEY` manquante vérifiée avec `[env require:]`. Exécutez-le dans le block de démarrage de `KamoApplicationMain`, comme le font les applications générées :
+
+```objc title="main.m"
+int main(int argc, const char *argv[]) {
+    return KamoApplicationMain(argc, argv, ^(KamoApplication *app) {
+        [app useViews];
+        KamoRegisterMiddleware(app);
+        KamoRegisterRoutes(app.router);
+    });
+}
+```
+
+Une exception levée dans le block de démarrage est interceptée et affichée sur une ligne dans stderr, puis le programme se termine avec le code 1 :
+
+```text
+error: NSInvalidArgumentException: Route /files/*/raw: the * wildcard must be the last segment
+```
+
+C’est surtout important sous Linux : avec GNUstep, une exception non interceptée interrompt le processus en silence, sans aucun message. La même protection s’applique aux commandes lancées avec `./app <command>` : une exception qu’elles lèvent affiche une ligne `error:` et termine avec le code 1. Quand le serveur ne peut pas démarrer, par exemple parce que le port est déjà utilisé, l’application affiche `Cannot start the server on 0.0.0.0:3333: ...` et termine avec le code 1.
+
+## Logs
+
+Kamo écrit ses logs via `KamoLogger` : une ligne par message sur stderr, avec un horodatage UTC et un niveau.
+
+```text
+2026-12-18T20:30:00Z INFO  Server listening on http://127.0.0.1:3333 (development, debug)
+2026-12-18T20:30:04Z INFO  GET /posts 200 1.2ms
+2026-12-18T20:30:09Z ERROR GET /posts/7 -> 500 NSRangeException: ...
+```
+
+Écrire sur stderr simplifie le déploiement : systemd l’envoie dans le journal, Docker dans les logs du conteneur.
+
+### Écrire des messages de log
+
+Quatre fonctions prennent une chaîne de format, comme `NSLog` :
+
+```objc
+KamoLogDebug(@"Loaded %lu posts", (unsigned long)posts.count);
+KamoLogInfo(@"User %@ logged in", user.email);
+KamoLogWarn(@"Slow query: %.1f ms", elapsed);
+KamoLogError(@"Payment failed for order %@: %@", order.id, error.localizedDescription);
+```
+
+Le logger est thread-safe, et les messages sous le niveau courant sont écartés avant même que la chaîne soit formatée.
+
+### Niveaux de log
+
+Le niveau vient de `LOG_LEVEL`, et vaut `info` par défaut :
+
+| `LOG_LEVEL` | Affiche |
+|-------------|-------|
+| `debug` (ou `trace`) | tout, y compris les piles d’appels des erreurs 500 |
+| `info` | infos, avertissements et erreurs ; le log des requêtes |
+| `warn` (ou `warning`) | avertissements et erreurs |
+| `error` (ou `fatal`) | erreurs uniquement |
+| `silent` (ou `none`) | rien |
+
+```dotenv title=".env"
+LOG_LEVEL=debug
+```
+
+Une valeur inconnue revient à `info`. Vous pouvez aussi changer le niveau dans le code, par exemple dans les tests :
+
+```objc
+[KamoLogger sharedLogger].level = KamoLogLevelWarn;
+```
+
+### Envoyer les logs ailleurs
+
+Définissez `outputHandler` pour recevoir les lignes formatées au lieu de les écrire sur stderr. Il est appelé sur le thread qui journalise : il doit donc être thread-safe.
+
+```objc
+NSMutableArray<NSString *> *lines = [NSMutableArray array];
+NSLock *lock = [NSLock new];
+[KamoLogger sharedLogger].outputHandler = ^(KamoLogLevel level, NSString *line) {
+    [lock lock];
+    [lines addObject:line];
+    [lock unlock];
+};
+```
+
+Remettez-le à `nil` pour journaliser à nouveau sur stderr.
