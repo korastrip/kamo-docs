@@ -100,6 +100,17 @@ NSInteger status = ctx.response.statusCode;
 
 The server writes `Content-Length`, `Connection`, `Transfer-Encoding` and `Date` itself; values you set for the first three are ignored. Header values have line breaks stripped and invalid header names are dropped, so user input cannot inject headers. To close the connection after a response, set `Connection: close`.
 
+Every response also carries `X-Powered-By: Kamo`, including static files, `HEAD` and the error pages the server builds itself. A response that sets its own `X-Powered-By` keeps it. To change the value or turn the header off for the whole app, set `poweredBy` before the server starts:
+
+```objc title="main.m"
+return KamoApplicationMain(argc, argv, ^(KamoApplication *app) {
+    app.poweredBy = @"Kamo + molly";  // custom value
+    // app.poweredBy = nil;           // no X-Powered-By header
+    KamoRegisterMiddleware(app);
+    KamoRegisterRoutes(app.router);
+});
+```
+
 ## Body helpers
 
 Each helper sets the body and its `Content-Type`, replacing any body set before.

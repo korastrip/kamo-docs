@@ -100,6 +100,17 @@ NSInteger status = ctx.response.statusCode;
 
 Le serveur écrit lui-même `Content-Length`, `Connection`, `Transfer-Encoding` et `Date` ; les valeurs que vous définissez pour les trois premiers sont ignorées. Les sauts de ligne sont retirés des valeurs d’en-têtes et les noms d’en-têtes invalides sont écartés : une saisie utilisateur ne peut donc pas injecter d’en-têtes. Pour fermer la connexion après une réponse, définissez `Connection: close`.
 
+Chaque réponse porte aussi `X-Powered-By: Kamo`, y compris les fichiers statiques, les requêtes `HEAD` et les pages d’erreur que le serveur construit lui-même. Une réponse qui définit son propre `X-Powered-By` le garde. Pour changer la valeur ou désactiver l’en-tête dans toute l’app, définissez `poweredBy` avant le démarrage du serveur :
+
+```objc title="main.m"
+return KamoApplicationMain(argc, argv, ^(KamoApplication *app) {
+    app.poweredBy = @"Kamo + molly";  // valeur personnalisée
+    // app.poweredBy = nil;           // pas d’en-tête X-Powered-By
+    KamoRegisterMiddleware(app);
+    KamoRegisterRoutes(app.router);
+});
+```
+
 ## Helpers de corps
 
 Chaque helper définit le corps et son `Content-Type`, en remplaçant tout corps défini auparavant.
