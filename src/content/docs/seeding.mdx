@@ -18,7 +18,7 @@ kamo make:seeder users
 ```
 
 ```text
-  create    database/seeders/UserSeeder.m
+  DONE:    create database/seeders/UserSeeder.m
 ```
 
 The name is singularized and suffixed: `users`, `user` and `UserSeeder` all give `UserSeeder`. Like migrations, a seeder is a single `.m` file with no header, compiled into the application with everything else under `database/`:
@@ -105,7 +105,12 @@ For reference data, the query builder or plain SQL is shorter and skips model ho
 Each seeder runs in its own transaction. When it raises, everything it inserted is rolled back, the command stops, prints the error and exits with status 1:
 
 ```text
-error: UserSeeder: UNIQUE constraint failed: users.email
+  INFO  Seeding database.
+
+  CountrySeeder ..................................................... 3ms DONE
+  UserSeeder ........................................................ 1ms FAIL
+
+  ERROR  UserSeeder: UNIQUE constraint failed: users.email
 ```
 
 Seeders that ran before it keep their data.
@@ -119,8 +124,10 @@ kamo db:seed
 ```
 
 ```text
-Seeded CountrySeeder
-Seeded UserSeeder
+  INFO  Seeding database.
+
+  CountrySeeder ..................................................... 3ms DONE
+  UserSeeder ........................................................ 0ms DONE
 ```
 
 Name one or more classes to run only those, in the order given:
@@ -130,7 +137,7 @@ kamo db:seed UserSeeder
 kamo db:seed CountrySeeder UserSeeder
 ```
 
-An unknown name stops the command with `no seeder named ...` before anything runs.
+An unknown name stops the command with `ERROR  No seeder named ...` before anything runs.
 
 To rebuild the database from scratch and seed it in one step, use [`migration:fresh`](/docs/migrations#rebuilding-the-database) with `--seed`:
 

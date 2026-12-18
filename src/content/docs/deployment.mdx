@@ -299,7 +299,11 @@ Run pending migrations with the release binary, from the project root, before st
 ./build/release/blog migration:run
 ```
 
-`kamo migration:run` would work too, but it builds and runs a **debug** binary in `build/debug`, which you don't want on a server.
+If the `kamo` CLI is installed on the server, `kamo migration:run` works too, but by default it builds and runs a **debug** binary in `build/debug`, which you don't want there. Set `KAMO_BUILD=release` so that it uses `build/release` instead:
+
+```sh title="Terminal"
+KAMO_BUILD=release kamo migration:run
+```
 
 With `KAMO_ENV=production`, the commands that destroy data refuse to run without `--force`:
 
@@ -313,7 +317,7 @@ With `KAMO_ENV=production`, the commands that destroy data refuse to run without
 | `migration:fresh` | Needs `--force`. |
 
 ```text
-error: migration:rollback is destructive; pass --force to run it in production
+  ERROR  migration:rollback is destructive; pass --force to run it in production.
 ```
 
 Each migration runs in its own transaction, so a failing migration leaves the database as it was before that migration. Still, back up the database before migrating. SQLite's `.backup` command copies a consistent snapshot, even while the application is running:

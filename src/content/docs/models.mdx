@@ -24,10 +24,12 @@ kamo make:model Post -m
 ```
 
 ```text
-  create    app/Models/Post.h
-  create    app/Models/Post.m
-  create    database/migrations/Migration_20261218221010_CreatePosts.m
+  DONE:    create app/Models/Post.h
+  DONE:    create app/Models/Post.m
+  DONE:    create database/migrations/Migration_20261218221010_CreatePosts.m
 ```
+
+Other options create the files that usually go with a model: `-c` a controller, `-r` a resource controller, `-s` a seeder, and `-a` (`--all`) the migration, the seeder and a resource controller at once. See [make:model](/docs/cli#makemodel).
 
 The name is singularized, so `posts`, `post` and `Post` all give `Post`. The generated files:
 

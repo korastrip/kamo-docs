@@ -101,7 +101,7 @@ int main(int argc, const char *argv[]) {
 
 The block is the boot code: it runs once, before the server starts or a command runs. This is where you install the view engine, register modules and services, and read the [configuration](/docs/configuration) your application needs. An exception raised in it prints `error: <name>: <reason>` and exits with status 1, instead of crashing (on Linux, an uncaught exception would otherwise abort without a message).
 
-With no arguments or with `serve`, the binary starts the server. Anything else is a command: `./build/debug/blog routes`, `./build/debug/blog migration:run`, or a command you registered yourself. See the [Kamo CLI](/docs/cli#app-commands) page.
+With no arguments or with `serve`, the binary starts the server. Anything else is a command: `./build/debug/blog routes`, `./build/debug/blog migration:run`, or a command you registered yourself. See [forwarded commands](/docs/cli#forwarded-commands) and [writing commands](/docs/cli#writing-commands).
 
 ### .env and .env.example
 
@@ -231,6 +231,6 @@ Dotfiles are never served (except under `.well-known/`), and paths cannot escape
 
 A few directories appear once you start working:
 
-- `build/` holds CMake build directories: `build/debug` for `kamo serve` and the other commands, `build/release` for `kamo build --release`. The log of the last quiet build is `build/debug/kamo-build.log`. Delete `build/` to start a build from scratch.
+- `build/` holds CMake build directories: `build/debug` for `kamo serve` and the other commands, `build/release` for `kamo build --release` (and for forwarded commands when `KAMO_BUILD=release` is set). The log of the last quiet build is `build/debug/kamo-build.log`. Delete `build/` to start a build from scratch.
 - `tmp/sessions/` holds session files when `SESSION_DRIVER=file`.
 - `public/css/tailwind.css` appears when you build the Tailwind stylesheet for production.

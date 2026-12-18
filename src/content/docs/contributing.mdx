@@ -74,7 +74,7 @@ Sources are globbed, so adding a `.m` or `.h` file to a module needs no CMake ch
 
 ### The CLI
 
-The CLI lives in `Sources/kamo-cli/`. It only depends on Foundation; it does not link the framework. Everything except `main.m` is compiled into a `KamoCLICore` library so that the test suite can link it.
+The CLI lives in `Sources/kamo-cli/`. It only depends on Foundation; it does not link the framework. Everything except `main.m` is compiled into a `KamoCLICore` library so that the test suite can link it. Terminal output (badges, dotted rows, tasks, prompts) comes from `Sources/KamoCore/KamoTerminal.m`, which only needs Foundation: the CLI compiles that same file, and applications use it through `app.terminal`, so `kamo` and application commands look the same. Change it with both in mind.
 
 The files that `kamo new` and the generators write are templates in `Sources/kamo-cli/templates/`, embedded into the binary at build time (so an installed `kamo` works from any directory). In a template:
 
@@ -96,7 +96,7 @@ cmake -S . -B build/mac -G Ninja
 cmake --build build/mac
 ```
 
-This builds every module, the CLI and every test suite. Three options turn parts off: `-DKAMO_BUILD_TESTS=OFF`, `-DKAMO_BUILD_CLI=OFF` and `-DKAMO_BUILD_EXAMPLES=OFF`.
+This builds every module, the CLI and every test suite. Two options turn parts off: `-DKAMO_BUILD_TESTS=OFF` and `-DKAMO_BUILD_CLI=OFF`.
 
 ### On Linux
 

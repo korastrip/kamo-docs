@@ -67,6 +67,8 @@ Check that the CLI is on your `PATH`:
 kamo --version
 ```
 
+`kamo about` goes further: it lists the compiler, CMake, Ninja and Git versions it found, and where the installed Kamo is.
+
 <Callout type="tip">The build also compiles the test suites. Add `-DKAMO_BUILD_TESTS=OFF` to the first `cmake` command if you only want the framework and the CLI. To install somewhere other than `/usr/local`, add `-DCMAKE_INSTALL_PREFIX=$HOME/.local`.</Callout>
 
 On Linux, run these commands with clang as the compiler. The Docker toolchain image sets `CC=clang` for you; on a regular machine, export it before configuring:
@@ -94,7 +96,9 @@ kamo new blog
 cd blog
 ```
 
-The name you give (`blog`) becomes the directory, the CMake project and the executable. It must start with a letter and contain only letters, digits, `_` and `-`. You can also pass a path, such as `kamo new ~/code/blog`; the last component names the application.
+The name you give (`blog`) becomes the directory, the CMake project and the executable. It must start with a letter and contain only letters, digits, `_` and `-`. You can also pass a path, such as `kamo new ~/code/blog`; the last component names the application. Leave the name out and `kamo new` asks for it.
+
+On a terminal, `kamo new` asks two more questions: whether to initialize a git repository, and whether to build the application and run its migrations right away. Press Enter to accept the defaults (yes to both). If you say yes to the build, you can skip the next section. In a script, pass the answers as options, for example `kamo new blog -n --git --migrate`; with `-n` (no interaction) and no options, there is no git repository and no build. See [kamo new](/docs/cli#kamo-new) for every option.
 
 `kamo new` writes a working application: routes, middleware, a controller, templates, a page written in Objective-C with [KamoHTML](/docs/kamo-html), a `User` model with its migration, a `.env` file with a fresh `APP_KEY`, a `Dockerfile` and a `Caddyfile`. The [directory structure](/docs/directory-structure) page walks through every file.
 
@@ -102,7 +106,7 @@ The `.env` file is already filled in for development. You can read about every v
 
 ## Running migrations
 
-The new application has one migration, which creates the `users` table. Run it:
+The new application has one migration, which creates the `users` table. If `kamo new` didn't already run it for you, run it now:
 
 ```sh title="Terminal"
 kamo migration:run
@@ -111,7 +115,12 @@ kamo migration:run
 The first command you run inside an application also configures and builds it with CMake in `build/debug`, so it takes longer than the next ones (and longer still when Kamo is downloaded from GitHub). Then the migration creates the SQLite database at `database/app.sqlite3`:
 
 ```text
-Migrated Migration_20261218120000_CreateUsers
+  Configuring blog (debug) ......................................... 1.3s DONE
+  Building blog .................................................... 2.1s DONE
+
+  INFO  Running migrations.
+
+  Migration_20261218120000_CreateUsers .............................. 2ms DONE
 ```
 
 Migrations are covered in depth on the [migrations](/docs/migrations) page.

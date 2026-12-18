@@ -359,23 +359,40 @@ kamo routes
 ```
 
 ```text
-METHOD     PATTERN          NAME              HANDLER
-GET|HEAD   /                home              PostsController#index
-GET|HEAD   /about           about             closure
-GET|HEAD   /login           login             AuthController#loginForm
-POST       /login           login.store       AuthController#login
-POST       /logout          logout            AuthController#logout
-GET|HEAD   /posts/:id       posts.show        PostsController#show
-GET|HEAD   /posts/create    posts.create      PostsController#create
-POST       /posts           posts.store       PostsController#store
-GET|HEAD   /posts/:id/edit  posts.edit        PostsController#edit
-PUT|PATCH  /posts/:id       posts.update      PostsController#update
-DELETE     /posts/:id       posts.destroy     PostsController#destroy
-GET|HEAD   /api/posts       api.posts.index   ApiPostsController#index
-POST       /api/posts       api.posts.store   ApiPostsController#store
+  GET|HEAD    / ................................. home › PostsController#index
+  GET|HEAD    /about ................................................... about
+  GET|HEAD    /login ........................ login › AuthController#loginForm
+  POST        /login ...................... login.store › AuthController#login
+  POST        /logout ......................... logout › AuthController#logout
+  GET|HEAD    /posts/:id ................... posts.show › PostsController#show
+  GET|HEAD    /posts/create ............ posts.create › PostsController#create
+  POST        /posts ..................... posts.store › PostsController#store
+  GET|HEAD    /posts/:id/edit .............. posts.edit › PostsController#edit
+  PUT|PATCH   /posts/:id ............... posts.update › PostsController#update
+  DELETE      /posts/:id ............. posts.destroy › PostsController#destroy
+  GET|HEAD    /api/posts .......... api.posts.index › ApiPostsController#index
+  POST        /api/posts .......... api.posts.store › ApiPostsController#store
+
+                                                           Showing [13] routes
 ```
 
-Routes are listed in registration order, with their full pattern (group prefixes included) and their final name. Block routes show `closure`. The compiled binary answers the same command directly: `./build/debug/blog routes`.
+Routes are listed in registration order, with their full pattern (group prefixes included), their final name and their controller action. A block route has no action, so only its name shows (`about`), or nothing at all when it has no name.
+
+Add `-v` to see the middleware of each route, which is how you check that a group's `auth` middleware reached every route in it:
+
+```sh
+kamo routes -v
+```
+
+```text
+  POST        /logout ......................... logout › AuthController#logout
+              ⇂ auth
+  GET|HEAD    /posts/:id ................... posts.show › PostsController#show
+  GET|HEAD    /posts/create ............ posts.create › PostsController#create
+              ⇂ auth
+```
+
+`kamo routes --json` prints the same information as a JSON array, for scripts. The compiled binary answers the same command directly: `./build/debug/blog routes`.
 
 ## Inspecting the router in code
 

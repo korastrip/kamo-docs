@@ -93,7 +93,7 @@ A few notes on when they are read:
 - `DB_PATH` is read the first time the database is used, not at boot, so commands that never touch the database don't create the file.
 - The `SESSION_*` variables are covered in detail on the [sessions](/docs/sessions) page, and `HASH_ITERATIONS` on the [hashing and encryption](/docs/hashing-encryption) page.
 
-The `kamo` CLI also honors `NO_COLOR`: when it is set, its output is never colored.
+The `kamo` CLI and application commands also honor `NO_COLOR` (no colors) and `FORCE_COLOR` (colors even when the output is not a terminal). See [colors and environment variables](/docs/cli#colors-and-environment-variables) for those and the other variables the CLI reads, such as `KAMO_BUILD`.
 
 ## Environments
 
