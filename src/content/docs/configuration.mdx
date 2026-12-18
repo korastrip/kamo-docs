@@ -75,6 +75,7 @@ These are all the variables Kamo itself reads. The defaults apply when a variabl
 | `KAMO_ENV` | `development` | The environment: `production`, `development` or `test`. See [environments](#environments). |
 | `HOST` | `0.0.0.0` | The interface the server binds to. The generated `.env` sets `127.0.0.1` for development. |
 | `PORT` | `3333` | The port the server listens on. |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | Comma-separated addresses whose `X-Forwarded-For` header is believed when computing `request.ip`. `*` trusts every peer. See [client IP](/docs/requests#client-ip). |
 | `APP_KEY` | none | The key that signs and encrypts sessions, CSRF tokens and encrypted values. Required in production. See [the application key](#the-application-key). |
 | `APP_DEBUG` | `true`, `false` in production | Detailed error pages and template reloading. See [debug mode](#debug-mode). |
 | `LOG_LEVEL` | `info` | The minimum level of log lines: `debug`, `info`, `warn`, `error` or `silent`. |

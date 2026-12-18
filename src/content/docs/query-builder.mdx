@@ -23,7 +23,7 @@ NSArray<Post *> *posts = [[Post query] all];
 
 `[KamoQuery table:]` uses the default database; `[KamoQuery table:database:]` takes another [database](/docs/database#using-several-databases). `[KamoQuery queryWithModel:Post.class]` is the long form of `[Post query]`.
 
-Model queries also accept property names wherever they accept a column: `where:@"userId" equals:@1` and `where:@"user_id" equals:@1` are the same condition.
+Model queries also accept property names for their own columns, in conditions, `orderBy:`, `select:`, `pluck:` and the keys of `insert:` and `update:`: `where:@"userId" equals:@1` and `where:@"user_id" equals:@1` are the same condition. Qualified names (`posts.user_id`) and join columns are always column names.
 
 ### Queries are mutable
 

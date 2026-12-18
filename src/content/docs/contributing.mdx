@@ -1,0 +1,269 @@
+---
+title: Contributing
+description: How the Kamo repository is organized, how to build and test it on macOS and Linux, and the conventions every change follows.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Thank you for considering a contribution to Kamo. This page explains how the repository is laid out, how to build and test it on both platforms, and the conventions the code follows, so that your change fits in and passes CI the first time.
+
+Kamo is developed on GitHub at [korastrip/Kamo](https://github.com/korastrip/Kamo). Bug reports, fixes and documentation improvements are all welcome. For a larger feature, open an issue first to discuss it.
+
+## The repository
+
+```text
+Kamo/
+  CMakeLists.txt              modules and their dependencies, declared once
+  cmake/                      KamoPlatform, KamoModules, KamoInstall, package config
+  Sources/
+    KamoHTTP/                 one directory per module: .m files and public headers
+    KamoCore/
+    KamoView/
+    KamoSecurity/
+    KamoValidation/
+    KamoORM/
+    KamoHTML/
+    Kamo/Kamo.h               the umbrella header
+    kamo-cli/                 the kamo command line tool and its templates
+  Tests/
+    Support/KamoTest.{h,m}    the test harness
+    KamoHTTP/ ... KamoHTML/   one suite per module
+    kamo-cli/                 the CLI's suite
+  Examples/blog/              the example application
+  docs/
+    ARCHITECTURE.md           conventions every module follows
+    contracts/*.md            one reference per module
+  docker/toolchain.Dockerfile the Linux toolchain image
+  scripts/
+    check.sh                  build and test one target on macOS and/or Linux
+    install-toolchain-debian.sh
+  .github/workflows/ci.yml
+```
+
+## Modules
+
+Kamo is split into modules. Each one is a static library built from every `.m` file in `Sources/<Module>/`, with its public headers next to the sources. Headers are imported as `<Module/Header.h>`, and every module has an umbrella header, `<Module/Module.h>`.
+
+| Module | Depends on | Contents |
+|---|---|---|
+| `KamoHTTP` | Foundation | HTTP/1.1 server and parser, `KamoRequest`, `KamoResponse` and its helpers |
+| `KamoCore` | KamoHTTP | `KamoApplication`, router, controllers, middleware pipeline, `KamoContext`, errors, env, logger |
+| `KamoView` | KamoCore | The template engine |
+| `KamoSecurity` | KamoCore, libcrypto | Crypto helpers, password hashing, sessions, flash messages, auth, CSRF, security headers |
+| `KamoValidation` | KamoSecurity | Validation schemas, 422 responses and redirects back with errors |
+| `KamoORM` | KamoCore, sqlite3 | SQLite connection, query builder, models, migrations, seeders |
+| `KamoHTML` | KamoHTTP | HTML written in Objective-C, with Tailwind class helpers |
+| `Kamo` | all of the above | The umbrella: `#import <Kamo/Kamo.h>` and link `Kamo::Kamo` |
+| `kamo` (CLI) | Foundation | `kamo new`, `serve`, `build`, `make:*`, forwarded commands |
+
+Dependencies are declared in one place, the root `CMakeLists.txt`:
+
+```cmake title="CMakeLists.txt"
+kamo_add_module(KamoHTTP)
+kamo_add_module(KamoCore       DEPENDS KamoHTTP)
+kamo_add_module(KamoView       DEPENDS KamoCore)
+kamo_add_module(KamoSecurity   DEPENDS KamoCore LINK OpenSSL::Crypto)
+kamo_add_module(KamoValidation DEPENDS KamoSecurity)
+kamo_add_module(KamoORM        DEPENDS KamoCore LINK ${KAMO_SQLITE_TARGET})
+kamo_add_module(KamoHTML       DEPENDS KamoHTTP)
+```
+
+A module must not import a module it doesn't depend on. If you find yourself needing to, the code probably belongs somewhere else, or the dependency should go through a protocol in the lower module, the way `KamoCore` defines `KamoViewRenderer` and `KamoView` implements it.
+
+Sources are globbed, so adding a `.m` or `.h` file to a module needs no CMake change. Headers whose name ends in `Internal.h` or `Private.h` are not installed; use them for declarations shared between the files of one module.
+
+### The CLI
+
+The CLI lives in `Sources/kamo-cli/`. It only depends on Foundation; it does not link the framework. Everything except `main.m` is compiled into a `KamoCLICore` library so that the test suite can link it.
+
+The files that `kamo new` and the generators write are templates in `Sources/kamo-cli/templates/`, embedded into the binary at build time (so an installed `kamo` works from any directory). In a template:
+
+- `%{placeholder}` is replaced, for example `%{name}` or `%{className}`;
+- a file name starting with `dot-` becomes a dotfile (`dot-gitignore.tpl` is written as `.gitignore`);
+- `TIMESTAMP` in a path becomes the migration timestamp.
+
+Editing a template regenerates the embedded data on the next build. When you change what `kamo new` generates, check the result by creating an application with the freshly built CLI and building it.
+
+## Building
+
+Kamo needs CMake 3.24+ and the platform toolchain described in [installation](/docs/installation). Ninja is recommended.
+
+### On macOS
+
+```sh title="Terminal"
+brew install cmake ninja openssl@3
+cmake -S . -B build/mac -G Ninja
+cmake --build build/mac
+```
+
+This builds every module, the CLI and every test suite. Three options turn parts off: `-DKAMO_BUILD_TESTS=OFF`, `-DKAMO_BUILD_CLI=OFF` and `-DKAMO_BUILD_EXAMPLES=OFF`.
+
+### On Linux
+
+The easiest way is the toolchain image, which is also what CI uses:
+
+```sh title="Terminal"
+docker build -f docker/toolchain.Dockerfile -t kamo-toolchain docker
+docker run --rm -v "$PWD":/src -w /src kamo-toolchain \
+  sh -c 'cmake -S . -B build/linux -G Ninja && cmake --build build/linux && ctest --test-dir build/linux --output-on-failure'
+```
+
+Use a different build directory for each platform: a CMake build directory configured on macOS can't be reused in the Linux container. On a Linux machine with the toolchain installed (see [Linux toolchain](/docs/linux)), the macOS commands work as they are, with `CC=clang` exported.
+
+## Testing
+
+Each module has a test suite in `Tests/<Module>/`, built as the executable `<Module>Tests` (`KamoCoreTests`, `KamoORMTests`...) and registered with CTest. The CLI's suite is `KamoCLITests`. Run them all with:
+
+```sh title="Terminal"
+ctest --test-dir build/mac --output-on-failure
+```
+
+CTest runs each suite from its own source directory, `Tests/<Module>/`, so a suite can read fixture files with relative paths. Each suite has a two-minute timeout.
+
+A suite is a plain executable, so you can also run it directly. Pass a substring as the first argument to run only the tests whose name contains it:
+
+```sh title="Terminal"
+cd Tests/KamoCore
+../../build/mac/Tests/KamoCoreTests Router
+```
+
+```text
+  ✓ RouterMatchesStaticAndRoot
+  ✓ RouterIgnoresTrailingSlashes
+  ✓ RouterCapturesParams
+  ...
+
+21 passed, 0 failed, 39 skipped
+```
+
+A failing test is marked with ✗, and each failed assertion prints its file, line and message on stderr, such as `RouterTests.m:42: assertion failed: route != nil`. The executable exits with 1 when any test failed.
+
+### Testing on Linux
+
+Every change must pass on both platforms, and the differences between Apple's Foundation and GNUstep are easy to trip over (the [Linux toolchain](/docs/linux#gnustep-quirks) page lists the ones we know). `scripts/check.sh` builds one target and runs it if it is a test suite, on macOS, on Linux in Docker, or both:
+
+```sh title="Terminal"
+scripts/check.sh <name> <target> [mac|linux|both]
+```
+
+```sh title="Terminal"
+scripts/check.sh router KamoCoreTests linux    # KamoCoreTests in the kamo-toolchain image
+scripts/check.sh router KamoCoreTests          # macOS, then Linux
+scripts/check.sh cli kamo mac                  # build a target that is not a suite
+```
+
+`<name>` picks the build directories (`build/mac-<name>` and `build/linux-<name>`), so several builds can run side by side without stepping on each other. The Linux build needs the `kamo-toolchain` image built beforehand.
+
+### Writing tests
+
+XCTest doesn't exist on GNUstep, so Kamo ships a small harness, `Tests/Support/KamoTest.h`, that works the same on both platforms. A test is a function declared with `KAMO_TEST`. Tests register themselves and run in the order they are defined; the harness provides `main()`.
+
+```objc title="Tests/KamoCore/PostsRoutesTests.m"
+#import "KamoTest.h"
+#import <KamoCore/KamoCore.h>
+
+static KamoApplication *TestApp(void) {
+    KamoApplication *app = [KamoApplication new];
+    app.debug = NO;
+    [app.router get:@"/posts/:id" handler:^id(KamoContext *ctx) {
+        return @{@"id": [ctx param:@"id"]};
+    }];
+    return app;
+}
+
+KAMO_TEST(RouteParamIsPassedToHandler) {
+    KamoApplication *app = TestApp();
+    KamoRequest *request = [[KamoRequest alloc] initWithMethod:@"GET"
+                                                        target:@"/posts/42"
+                                                       headers:@{@"Accept": @"application/json"}
+                                                          body:nil];
+    KamoResponse *response = [app handleRequest:request];
+
+    KTAssertEqual(response.statusCode, 200);
+    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:response.body options:0 error:NULL];
+    KTAssertEqualObjects(json[@"id"], @"42");
+}
+
+KAMO_TEST(UnknownRouteIs404) {
+    KamoRequest *request = [[KamoRequest alloc] initWithMethod:@"GET" target:@"/nope" headers:@{} body:nil];
+    KTAssertEqual([TestApp() handleRequest:request].statusCode, 404);
+}
+```
+
+`-[KamoApplication handleRequest:]` runs the whole pipeline (middleware, routing, handler, error handling) synchronously, without a socket, which is how most framework tests exercise HTTP behavior.
+
+A failed assertion records the failure and the test keeps going, so one run reports every broken assertion. An exception escaping a test is reported as a failure too. The assertions are:
+
+| Macro | Checks |
+|---|---|
+| `KTAssert(expr)`, `KTAssertTrue(expr)` | `expr` is true |
+| `KTAssertFalse(expr)` | `expr` is false |
+| `KTAssertNil(expr)`, `KTAssertNotNil(expr)` | an object is, or is not, `nil` |
+| `KTAssertEqualObjects(a, b)` | `[a isEqual:b]`, or both `nil` |
+| `KTAssertEqual(a, b)` | two integers (compared as `long long`) are equal |
+| `KTAssertContains(haystack, needle)` | a string contains another |
+| `KTAssertThrows(expr)`, `KTAssertNoThrow(expr)` | evaluating `expr` raises, or doesn't |
+| `KTFail(format, ...)` | fails unconditionally with a message |
+
+`KamoTestTemporaryDirectory()` returns a directory for files created during the run; it is removed when the suite ends.
+
+A few habits keep tests portable:
+
+- Never compare serialized JSON as a string (GNUstep and Apple format it differently): parse it and compare objects.
+- Don't depend on the text of `-description`.
+- Don't use `NSURLSession` to talk to a test server; the HTTP suites use plain sockets.
+- New test files in `Tests/<Module>/` are picked up automatically.
+
+## Conventions
+
+The full rules are in `docs/ARCHITECTURE.md`. In short:
+
+- **English** for code, comments, documentation and commit messages.
+- **ARC everywhere.** Every header is wrapped in `NS_ASSUME_NONNULL_BEGIN` and `NS_ASSUME_NONNULL_END`, with explicit `nullable` where it applies. Use lightweight generics on collections (`NSArray<NSString *> *`).
+- **Naming.** Classes are prefixed with `Kamo`, and so are C functions (`KamoAbort`, `KamoEnvGet`), except the HTML tag functions of KamoHTML (`Div`, `H1`). Use Cocoa naming conventions.
+- **Formatting.** Four spaces of indentation, `@property (nonatomic, ...)`.
+- **Comments** explain why, or document public API. No comments that restate the code.
+- **Errors.** Library APIs report recoverable failures with `NSError **`. Raise `KamoHTTPException` (through `KamoAbort`) to end a request with a status code.
+- **Thread safety.** Requests are handled concurrently on GCD queues. Anything shared between requests, such as middleware objects, the router after boot, the database connection or caches, must be thread-safe.
+
+### Portability
+
+Only use Foundation, libdispatch, POSIX, sqlite3 and OpenSSL's libcrypto. No CommonCrypto, Security.framework, `os_log`, `@import`, CoreFoundation-only APIs or Apple-only Foundation additions. A few more rules come from experience with GNUstep:
+
+- Methods declared `NS_UNAVAILABLE` still need an implementation on GNUstep. Make it raise.
+- Use an explicit `NSDateFormatter` with the `en_US_POSIX` locale rather than the newer formatter classes.
+- When in doubt, try it on Linux: `scripts/check.sh <name> <target> linux`.
+
+See [Linux toolchain](/docs/linux#writing-portable-code) for the details.
+
+### Documentation
+
+Each module has a reference in `docs/contracts/<Module>.md` (and `kamo-cli.md` for the CLI). When you add or change public API, update the contract in the same change, along with the README if the change is visible there. The public headers are the final reference, so document new methods in them too.
+
+## Before you open a pull request
+
+1. Build and run the suites you touched on macOS, then on Linux with `scripts/check.sh`.
+2. Run the whole test suite with `ctest`.
+3. If you changed the CLI or its templates, create a new application with your build and run it.
+4. Check that the example application still builds and migrates: CI builds `Examples/blog`, runs `migration:run` and `db:seed`, and prints its routes, on both platforms.
+
+CI runs on every push to `main` and every pull request: a macOS job (Apple Foundation, Homebrew's OpenSSL) and a Linux job in the `kamo-toolchain` image. Both build everything, run `ctest` and build the example blog.
+
+### Commit messages
+
+Kamo uses [Conventional Commits](https://www.conventionalcommits.org). Keep the subject short and in the imperative, with the module as the scope when there is one:
+
+```text
+feat(orm): add whereBetween to the query builder
+fix(http): reject a Content-Length larger than maxBodySize
+docs: explain SESSION_DRIVER in the README
+chore: bump libobjc2 in the toolchain image
+```
+
+The scopes in use are `http`, `core`, `view`, `security`, `validation`, `orm`, `html`, `cli` and `cmake`. The types are the usual ones: `feat`, `fix`, `docs`, `test`, `refactor`, `chore`.
+
+<Callout type="tip">One logical change per commit makes review easier, and keeps `git log --oneline` readable as a changelog.</Callout>
+
+## License
+
+Kamo is open source under the MIT license. By contributing, you agree that your contributions are licensed under the same terms.

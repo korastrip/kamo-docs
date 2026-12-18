@@ -1,0 +1,266 @@
+---
+title: Hashing & Encryption
+description: Hash passwords with PBKDF2, generate secure tokens, and encrypt or sign values with the application key.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Kamo's security module sits on top of OpenSSL's libcrypto and exposes three tools, from high level to low level:
+
+- `KamoHash` hashes passwords. It is deliberately slow, so that a stolen database is expensive to crack.
+- `KamoEncrypter` encrypts and signs values with your `APP_KEY`. Sessions use it; you can use it for signed links, encrypted cookies or encrypted columns.
+- `KamoCrypto` holds the primitives: secure random bytes, SHA-256, HMAC, base64url, constant-time comparison and AES-256-GCM.
+
+All three are safe to use from any thread. They come with `#import <Kamo/Kamo.h>`, or `#import <KamoSecurity/KamoSecurity.h>` on its own.
+
+## Hashing Passwords
+
+Never store passwords, only hashes. `KamoHash` uses PBKDF2-HMAC-SHA256 with a random salt per password and 600,000 iterations by default, the OWASP 2023 recommendation:
+
+```objc
+KamoHash *hasher = [KamoHash sharedHasher];
+
+NSString *hash = [hasher hash:@"correct horse battery staple"];
+// $pbkdf2-sha256$i=600000$8nQe0eZr1pq8rN2Ox3iVpA$Qm9v...
+
+BOOL ok = [hasher verify:@"correct horse battery staple" againstHash:hash];   // YES
+```
+
+In practice you rarely call these yourself. The usual pattern is to hash in the model and let [authentication](/docs/authentication) verify:
+
+```objc title="app/Models/User.m"
+- (void)beforeSave {
+    if ([self isDirty:@"password"] && self.password && ![self.password hasPrefix:@"$pbkdf2"]) {
+        self.password = [[KamoHash sharedHasher] hash:self.password];
+    }
+}
+```
+
+`verify:againstHash:` compares in constant time, returns `NO` for a `nil` or malformed hash, and never raises. That makes it safe to call with whatever is in the database.
+
+### The hash format
+
+Hashes are self-describing strings in the PHC style:
+
+```text
+$pbkdf2-sha256$i=600000$<salt>$<hash>
+```
+
+The salt (16 bytes) and the hash (32 bytes) are base64url without padding. Because the iteration count is part of the string, verification always uses the parameters the hash was created with: changing the cost never breaks existing passwords. Hashes claiming more than 10,000,000 iterations are rejected, so a tampered row cannot pin a CPU.
+
+### Choosing the cost
+
+Hashing takes roughly 0.3 to 1 second at the default cost, depending on the machine. That is the point, but it also means login requests are slow by design, and so are tests that create users.
+
+Set the cost of the shared hasher with an environment variable:
+
+```dotenv title=".env"
+HASH_ITERATIONS=600000
+```
+
+In tests, lower it, either on the shared hasher or with a dedicated one:
+
+```objc
+[KamoHash sharedHasher].iterations = 1000;
+
+KamoHash *fast = [[KamoHash alloc] initWithIterations:1000];
+```
+
+No minimum is enforced, so make sure a test setting never reaches production.
+
+### Upgrading old hashes
+
+When you raise the cost, existing hashes keep working at their old cost. `needsRehash:` tells you whether a hash was made with different parameters, or is malformed:
+
+```objc
+if ([hasher verify:password againstHash:user.password] && [hasher needsRehash:user.password]) {
+    user.password = [hasher hash:password];
+    [user save:NULL];
+}
+```
+
+`KamoAuth` does this for you after a successful login, when your user provider implements `updatePasswordHash` (see [User Providers](/docs/authentication#user-providers)).
+
+## The Application Key
+
+Everything that encrypts or signs derives its keys from `APP_KEY`. Two formats are accepted:
+
+- `base64:` followed by the base64 of random bytes (standard or URL-safe alphabet, at least 16 decoded bytes). This is what `kamo new` and `kamo key:generate` write, with 32 bytes.
+- Any string of at least 32 characters.
+
+```dotenv title=".env"
+APP_KEY=base64:J2v8m4yL0VZt7uY2n1aQ6cX0bR9sE3kP5wD8fH1jK4o=
+```
+
+```sh
+kamo key:generate   # writes a new APP_KEY to .env
+```
+
+A key that is set but too short raises when it is first used. When `APP_KEY` is missing:
+
+- in production, it raises, so every request that needs a session answers 500 and the log tells you to run `kamo key:generate`;
+- in development and tests, Kamo logs a warning and uses a random temporary key, so sessions and encrypted values do not survive a restart.
+
+Commands that never serve HTTP, such as `migration:run`, work without a key.
+
+<Callout type="warning">
+Treat `APP_KEY` like a password: keep it out of version control and use a different one per environment. Changing it logs everyone out and makes every value encrypted or signed with the old key unreadable.
+</Callout>
+
+Kamo never uses the raw key directly. It derives two independent 32-byte keys with HKDF-SHA256 (salt `kamo`, info `kamo:encrypt` and `kamo:sign`), so the same secret is never used for two algorithms.
+
+## Encrypting Values
+
+`KamoEncrypter` encrypts with AES-256-GCM, which provides both confidentiality and integrity: a modified value does not decrypt to garbage, it fails to decrypt at all.
+
+```objc
+KamoEncrypter *encrypter = [KamoEncrypter defaultEncrypter];
+
+NSString *secret = [encrypter encryptString:@"4242 4242 4242 4242" purpose:@"billing.card"];
+// "v1.Yq3...": URL- and cookie-safe
+
+NSString *clear = [encrypter decryptString:secret purpose:@"billing.card"];
+// nil if the value was tampered with, made with another key, or for another purpose
+```
+
+Each call uses a fresh random IV, so encrypting the same string twice gives different results. The output is `v1.` followed by the base64url of `IV || ciphertext || tag`. `encryptData:purpose:` and `decryptData:purpose:` do the same for `NSData`.
+
+`+defaultEncrypter` is built from `APP_KEY` on first use and shared by the whole process. To use another key, create your own:
+
+```objc
+NSError *error = nil;
+KamoEncrypter *encrypter = [[KamoEncrypter alloc] initWithAppKey:otherKey error:&error];
+if (!encrypter) NSLog(@"%@", error.localizedDescription);   // KamoSecurityErrorInvalidKey
+```
+
+In tests, `+ephemeralEncrypter` gives you one with a random key, and `+setDefaultEncrypter:` replaces the shared instance (`nil` makes it read the environment again).
+
+### Purposes
+
+Every call takes a `purpose` string, mixed into the authenticated data (encryption) or the MAC (signatures). A value produced for one purpose never verifies for another, even with the same key. This stops a value you hand out in one place, say an encrypted cookie, from being replayed somewhere else that would trust it.
+
+Use a distinct, descriptive purpose per use: `@"unsubscribe"`, `@"invite"`, `@"users.ssn"`. Kamo itself uses `session` (cookie sessions) and `session-id` (signed session ids), so do not reuse those.
+
+## Signing Values
+
+Sometimes a value does not need to be secret, only tamper-proof: a user id in an unsubscribe link, a cart id in a cookie. Signing keeps the value readable and appends an HMAC-SHA256:
+
+```objc
+NSString *token = [[KamoEncrypter defaultEncrypter] sign:[user.id stringValue] purpose:@"unsubscribe"];
+// base64url("42") + "." + base64url(HMAC)
+```
+
+```objc title="start/routes.m"
+[router get:@"/unsubscribe" handler:^id(KamoContext *ctx) {
+    NSString *userId = [[KamoEncrypter defaultEncrypter] unsign:[ctx.request input:@"token"] purpose:@"unsubscribe"];
+    if (!userId) KamoAbort(403, @"This link is invalid.");
+    // ... unsubscribe the user
+    return @"You will not receive these emails anymore.";
+}];
+```
+
+`unsign:purpose:` returns the original value, or `nil` if the signature does not match. Anyone can decode the base64url part and read the value: sign what must not be modified, encrypt what must stay private.
+
+`macForData:purpose:` returns the raw HMAC-SHA256 with the derived signing key, if you need to build your own format.
+
+### Expiring links
+
+Signed and encrypted values do not expire on their own. When a link should only work for a while, put the expiry inside the value and check it:
+
+```objc
+KamoEncrypter *encrypter = [KamoEncrypter defaultEncrypter];
+NSTimeInterval expires = [[NSDate date] timeIntervalSince1970] + 24 * 3600;
+NSString *token = [encrypter sign:[NSString stringWithFormat:@"%@|%.0f", invite.id, expires] purpose:@"invite"];
+```
+
+```objc
+NSString *value = [encrypter unsign:[ctx.request input:@"token"] purpose:@"invite"];
+NSArray<NSString *> *parts = [value componentsSeparatedByString:@"|"];
+if (parts.count != 2 || parts[1].doubleValue < [[NSDate date] timeIntervalSince1970]) {
+    KamoAbort(403, @"This invitation has expired.");
+}
+```
+
+Such values are stateless: you cannot revoke one before it expires, and it works any number of times. For single-use secrets such as password reset links, generate a random token instead, store its SHA-256 hash with an expiry, and delete it once used, the way [API tokens](/docs/authentication#api-tokens) work.
+
+## Random Tokens and Hashes
+
+`KamoCrypto` exposes the primitives the rest of the module is built on. Use them when you build your own security features.
+
+### Random values
+
+```objc
+NSData *bytes = [KamoCrypto randomBytes:32];
+NSString *token = [KamoCrypto randomToken];                   // 32 bytes, 43 base64url characters
+NSString *code = [KamoCrypto randomTokenWithByteLength:16];   // 22 characters
+```
+
+These come from OpenSSL's cryptographically secure generator (`RAND_bytes`). `randomToken` is what Kamo uses for session ids, CSRF tokens and API tokens. A failure of the generator raises, since there is no safe way to continue.
+
+### Hashing and HMAC
+
+```objc
+NSString *hex = [KamoCrypto sha256Hex:@"abc"];    // lowercase hex of the UTF-8 bytes
+NSData *digest = [KamoCrypto sha256:data];
+NSData *mac = [KamoCrypto hmacSHA256:payload key:secret];
+NSData *derived = [KamoCrypto hkdfSHA256:inputKey salt:salt info:info length:32];   // HKDF (RFC 5869)
+```
+
+SHA-256 is fast, which makes it right for high-entropy values such as random tokens (that is how access tokens are stored) and wrong for passwords: use `KamoHash` for those.
+
+HMAC is what you need to verify webhooks. For a provider that signs the raw body with a shared secret and sends the hex digest in a header:
+
+```objc
+NSData *secret = [[[KamoEnv sharedEnv] get:@"WEBHOOK_SECRET" default:@""] dataUsingEncoding:NSUTF8StringEncoding];
+NSData *expected = [KamoCrypto hmacSHA256:ctx.request.body key:secret];
+NSString *received = [ctx.request header:@"X-Signature"];
+if (![KamoCrypto constantTimeEqualStrings:[KamoCrypto hexEncode:expected] to:received]) {
+    KamoAbort(401, @"Bad signature");
+}
+```
+
+Remember to exclude the webhook path from [CSRF protection](/docs/csrf#excluding-routes).
+
+### Comparing secrets
+
+Compare secrets with the constant-time functions, never with `isEqual:` or `isEqualToString:`. Those return as soon as a byte differs, which leaks through timing how much of a guess was right:
+
+```objc
+BOOL same = [KamoCrypto constantTimeEqualStrings:submitted to:expected];
+BOOL sameData = [KamoCrypto constantTimeEqual:dataA to:dataB];
+```
+
+The time depends only on the lengths. A `nil` on either side returns `NO`.
+
+### Encoding
+
+```objc
+NSString *b64 = [KamoCrypto base64URLEncode:data];   // RFC 4648 section 5, no padding
+NSData *decoded = [KamoCrypto base64URLDecode:b64];  // padding optional; nil on invalid input
+NSString *hexString = [KamoCrypto hexEncode:data];
+```
+
+### AES-256-GCM
+
+`KamoEncrypter` is the right tool for most encryption. If you manage keys yourself, the underlying functions are available:
+
+```objc
+NSError *error = nil;
+NSData *box = [KamoCrypto encryptAES256GCM:plaintext key:key32 aad:nil error:&error];
+NSData *plain = [KamoCrypto decryptAES256GCM:box key:key32 aad:nil];   // nil if tampered
+```
+
+The key must be 32 bytes. The output is a 12-byte random IV, the ciphertext, then a 16-byte tag. The optional `aad` (additional authenticated data) is authenticated but not encrypted, and must be the same when decrypting.
+
+### Errors
+
+Methods that can fail fill an `NSError` in `KamoSecurityErrorDomain`:
+
+| Code | Meaning |
+| --- | --- |
+| `KamoSecurityErrorInvalidKey` | The key is missing, too short or malformed. |
+| `KamoSecurityErrorCryptoFailure` | libcrypto reported an error. |
+| `KamoSecurityErrorSessionTooLarge` | A cookie session does not fit in a cookie. |
+| `KamoSecurityErrorSerialization` | A value could not be serialized. |
+| `KamoSecurityErrorIO` | A file store could not read or write. |
+| `KamoSecurityErrorMissingProvider` | The user provider lacks a method the operation needs (for example, saving access tokens). |

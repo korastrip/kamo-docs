@@ -1,0 +1,209 @@
+---
+title: CSRF Protection
+description: Reject forged form submissions with per-session tokens, and send sensible security headers.
+---
+
+import Callout from '../../components/Callout.astro';
+
+Cross-site request forgery (CSRF) is an attack where another website makes your users' browsers submit a request to your application. The browser attaches your session cookie, so without protection the request would run as the logged-in user: a hidden form on `evil.example` could post to `/posts/42` with `_method=DELETE`.
+
+Kamo blocks this with the synchronizer token pattern. Each session gets a random secret token. Every form you render includes it, and every state-changing request must send it back. Another site cannot read the token, so it cannot forge a valid request.
+
+This page also covers `KamoShieldMiddleware`, which adds security headers such as `X-Frame-Options` and, if you want them, HSTS and a Content Security Policy.
+
+## How It Works
+
+`KamoCSRFMiddleware` runs on every request:
+
+1. It makes sure the session has a token (32 random bytes, base64url), stored under the session key `_csrf_token`.
+2. For `POST`, `PUT`, `PATCH` and `DELETE` requests, it reads the submitted token from the `X-CSRF-Token` header, or else from the `_csrf` field of the form or JSON body, and compares it with the session's token in constant time.
+3. A missing or different token aborts the request with `403 Invalid or missing CSRF token`.
+4. It shares the token with your views as `csrfToken` and `csrfField`.
+
+`GET`, `HEAD` and `OPTIONS` requests are never checked, which is one more reason to never change data in a `GET` handler.
+
+The token stays the same for the whole life of the session, so several tabs and the back button keep working.
+
+## Setup
+
+The middleware is registered in `start/kernel.m` of new applications. It needs the session, so it must come after `KamoSessionMiddleware`:
+
+```objc title="start/kernel.m"
+[app use:[KamoShieldMiddleware middleware]];     // security headers
+[app use:[KamoSessionMiddleware middleware]];    // ctx.session
+[app use:[KamoCSRFMiddleware middleware]];       // needs the session
+```
+
+Registering it before the session middleware raises an exception on the first request that explains the order.
+
+<Callout type="note">
+The token is created on the first request that goes through the middleware, so every visitor gets a session cookie as soon as CSRF protection is on, even before logging in.
+</Callout>
+
+## Forms in Templates
+
+Print the `csrfField` variable inside every form that uses `POST`. It renders a hidden input, and prints unescaped because it is a `KamoRenderable`:
+
+```kamo
+<form method="POST" action="{{ route('posts.store') }}">
+  {{ csrfField }}
+  <input name="title" value="{{ old('title') }}">
+  <button>Create</button>
+</form>
+```
+
+```html
+<input type="hidden" name="_csrf" value="kA4p3X...">
+```
+
+The `csrfField()` helper renders the same input from the `csrfToken` variable, and `csrfToken` alone gives you the raw token.
+
+Forms that update or delete use method spoofing (`KamoMethodSpoofingMiddleware` reads the `_method` field). The browser still sends a `POST`, so the token is required as usual:
+
+```kamo
+<form method="POST" action="{{ route('posts.destroy', { id: post.id }) }}">
+  {{ csrfField }}
+  <input type="hidden" name="_method" value="DELETE">
+  <button>Delete</button>
+</form>
+```
+
+## Forms in KamoHTML
+
+[KamoHTML](/docs/kamo-html) pages do not see template variables. Read the token with `KamoCSRFToken(ctx)` and add the hidden input yourself. A tiny component keeps it to one line per form:
+
+```objc title="app/Views/CSRFField.m"
+#import "CSRFField.h"
+
+KamoNode *CSRFField(KamoContext *ctx) {
+    return Input(nil, @{@"type": @"hidden", @"name": @"_csrf", @"value": KamoCSRFToken(ctx) ?: @""});
+}
+```
+
+```objc
+Form(@"space-y-4", @{@"method": @"post", @"action": @"/posts"}, ^{
+    CSRFField(ctx);
+    Input(@"w-full rounded border px-3 py-2", @{@"name": @"title"});
+    Button(@"rounded bg-blue-600 px-4 py-2 text-white", @{@"type": @"submit"}, @"Create");
+});
+```
+
+`KamoCSRFToken(ctx)` returns the session's token, creating it if needed, or `nil` when there is no session.
+
+## JavaScript Requests
+
+For `fetch` calls and other scripts, send the token in the `X-CSRF-Token` header. Put it in a meta tag in your layout:
+
+```kamo title="resources/views/layouts/main.kamo"
+<meta name="csrf-token" content="{{ csrfToken }}">
+```
+
+Then read it when making requests:
+
+```js title="JavaScript"
+const token = document.querySelector('meta[name="csrf-token"]').content;
+
+await fetch('/posts/42/like', {
+  method: 'POST',
+  headers: { 'X-CSRF-Token': token, 'Accept': 'application/json' },
+});
+```
+
+A JSON body with a `_csrf` key works too, but the header is simpler since it does not touch your payload.
+
+## Excluding Routes
+
+Some endpoints cannot send a token: payment provider webhooks, for example. List them in `exceptPaths`:
+
+```objc title="start/kernel.m"
+KamoCSRFMiddleware *csrf = [KamoCSRFMiddleware middleware];
+csrf.exceptPaths = @[@"/webhooks/stripe", @"/api/*"];
+[app use:csrf];
+```
+
+An entry is either an exact path, or a prefix ending in `*`. `/api/*` matches `/api` and everything under `/api/`. Excluded routes must authenticate their callers some other way, such as a signature check for webhooks.
+
+<Callout type="warning">
+Excluding a path also removes CSRF protection for browsers that call it with the session cookie. If you exclude `/api/*`, make sure those routes only accept [bearer tokens](/docs/authentication#api-tokens), for example with a `KamoRequireAuthMiddleware` whose `guards` is `@[KamoAuthGuardToken]`. The session cookie's `SameSite=Lax` attribute blocks cross-site `POST` requests in current browsers, but it should not be your only line of defense.
+</Callout>
+
+### Bearer token requests
+
+Requests that carry an `Authorization: Bearer` header are never checked, whatever their path. Browsers cannot attach that header to a cross-site request without a CORS preflight, and Kamo's token guard never falls back to the session cookie, so a forged request with a bogus bearer token is simply anonymous. API clients that use [access tokens](/docs/authentication#api-tokens) do not need to deal with CSRF tokens at all.
+
+### Changing the field and header names
+
+```objc
+KamoCSRFMiddleware *csrf = [KamoCSRFMiddleware middleware];
+csrf.fieldName = @"_token";          // default @"_csrf"
+csrf.headerName = @"X-XSRF-Token";   // default @"X-CSRF-Token"
+```
+
+<Callout type="warning">
+`csrfField` and `csrfField()` always render a field named `_csrf`. If you change `fieldName`, write the hidden input yourself with `csrfToken`.
+</Callout>
+
+## Security Headers
+
+`KamoShieldMiddleware` adds a handful of response headers that close common holes. Register it early, as new applications do:
+
+```objc title="start/kernel.m"
+[app use:[KamoShieldMiddleware middleware]];
+```
+
+By default it sends:
+
+| Header | Default | Protects against |
+| --- | --- | --- |
+| `X-Frame-Options` | `SAMEORIGIN` | Clickjacking: other sites cannot frame your pages. |
+| `X-Content-Type-Options` | `nosniff` | Browsers guessing a different content type than the one you sent. |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` | Leaking full URLs to other sites. |
+| `Cross-Origin-Opener-Policy` | `same-origin` | Cross-origin windows keeping a handle on yours. |
+
+Each one can be changed, or turned off with `nil` (`NO` for `noSniff`):
+
+```objc
+KamoShieldMiddleware *shield = [KamoShieldMiddleware middleware];
+shield.frameOptions = @"DENY";
+shield.referrerPolicy = @"no-referrer";
+shield.crossOriginOpenerPolicy = nil;   // not sent
+[app use:shield];
+```
+
+The headers are set before your handler runs, so a handler can override any of them for one response, or remove one by passing `nil`:
+
+```objc
+// An embeddable widget: allow any site to frame this page.
+[ctx.response header:@"X-Frame-Options" value:nil];
+[ctx.response header:@"Content-Security-Policy" value:@"frame-ancestors *"];
+```
+
+### HSTS
+
+HTTP Strict Transport Security tells browsers to only ever use HTTPS for your domain. It is off by default, because enabling it on a site that is not fully served over HTTPS makes it unreachable. Turn it on once HTTPS works:
+
+```objc
+shield.hstsMaxAge = 31536000;         // one year, in seconds
+shield.hstsIncludeSubDomains = YES;   // optional
+shield.hstsPreload = YES;             // optional, for the browsers' preload list
+```
+
+This sends `Strict-Transport-Security: max-age=31536000; includeSubDomains; preload`. Kamo usually runs behind a reverse proxy that terminates TLS (see [Deployment](/docs/deployment)); the header is still yours to send.
+
+### Content Security Policy
+
+A Content Security Policy restricts where scripts, styles and other resources may load from, which limits the damage of an XSS bug. It is off by default because a good policy depends on your pages:
+
+```objc
+shield.contentSecurityPolicy = @"default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'self'";
+```
+
+To try a policy without breaking anything, send it in report-only mode: browsers log violations in the console but load everything.
+
+```objc
+shield.contentSecurityPolicyReportOnly = YES;   // sends Content-Security-Policy-Report-Only
+```
+
+<Callout type="tip">
+`TailwindCDN()` loads a script from `cdn.jsdelivr.net` and injects styles at runtime, so a strict policy blocks it. Use the compiled stylesheet from the [Tailwind CLI](/docs/tailwind#in-production-the-standalone-cli) in production, and keep the CSP off or relaxed in development.
+</Callout>

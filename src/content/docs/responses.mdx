@@ -228,10 +228,10 @@ cookie.path = @"/";
 ```
 
 ```text
-Set-Cookie: locale=fr; Path=/; Domain=example.com; Max-Age=31536000; Expires=...; Secure; SameSite=Strict
+Set-Cookie: locale=fr; Path=/; Domain=example.com; Max-Age=31536000; Expires=Sat, 18 Dec 2027 22:13:30 GMT; Secure; SameSite=Strict
 ```
 
-`setCookie:` replaces a cookie already set in this response with the same name, path and domain. Values are percent-encoded where needed, and decoded again by [`[request cookie:]`](/docs/requests#cookies), so any string round-trips.
+`setCookie:` replaces a cookie already set in this response with the same name, path and domain. Values are percent-encoded where needed and decoded again when you [read the cookie](/docs/requests#cookies) on the next request, so any string round-trips.
 
 To delete a cookie, `clearCookie:` sends it again, empty and already expired:
 

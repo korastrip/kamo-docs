@@ -4,7 +4,7 @@ import sitemap from '@astrojs/sitemap';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
-  site: 'https://kamo-docs.pages.dev',
+  site: 'https://kamo.molly.moe',
   trailingSlash: 'never',
   devToolbar: { enabled: false },
   build: { format: 'file' },

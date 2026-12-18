@@ -249,15 +249,36 @@ NSDictionary *cookies = ctx.request.cookies;
 
 Values are percent-decoded. When the same name appears twice in the `Cookie` header, the first one wins. Request cookies are plain text the client controls; to store something the client must not read or change, use the [session](/docs/sessions), which encrypts its cookie. Setting cookies is covered in [responses](/docs/responses#cookies).
 
-## Client IP address
+## Client IP
 
 ```objc
 NSString *ip = ctx.request.ip;
 ```
 
-`ip` returns the first address of the `X-Forwarded-For` header when there is one, and otherwise `remoteAddress`, the address of the socket peer. Kamo is meant to run behind Caddy or nginx, which set that header.
+`remoteAddress` is the address of the socket peer. When Kamo runs behind Caddy or nginx, that peer is the proxy, and the real client address is in the `X-Forwarded-For` header the proxy adds. `ip` takes care of this without letting clients lie about their address:
 
-<Callout type="warning">`X-Forwarded-For` is trusted as is. If clients can reach your application directly, without a proxy that overwrites the header, they can send any address they like. Don't rely on `ip` for security decisions in that setup; use `remoteAddress` instead.</Callout>
+- When the request comes from a **trusted proxy**, `ip` reads `X-Forwarded-For` from right to left, skips the addresses of trusted proxies, and returns the first other address.
+- Otherwise `X-Forwarded-For` is ignored and `ip` is `remoteAddress`, so a client connecting directly cannot spoof its address by sending the header itself.
+
+IPv4 addresses mapped into IPv6 (`::ffff:203.0.113.9`) are reported as plain IPv4 (`203.0.113.9`).
+
+### Trusted proxies
+
+By default the loopback addresses `127.0.0.1` and `::1` are trusted, which fits a reverse proxy on the same machine: behind Caddy on the same host, `ip` works out of the box.
+
+When the proxy has another address, list it in the `TRUSTED_PROXIES` environment variable, comma-separated. This is the usual case with Docker, where the proxy reaches your container from the Docker network rather than from loopback:
+
+```dotenv title=".env"
+TRUSTED_PROXIES=172.18.0.2
+```
+
+Entries are exact addresses; ranges and CIDR blocks such as `172.18.0.0/16` are not supported. `*` trusts every peer, which is only correct when the application cannot be reached except through the proxy. An empty value trusts no one, and `ip` is then always `remoteAddress`.
+
+The application reads `TRUSTED_PROXIES` when the server starts (`serve`). In code, the list is the `KamoRequest.trustedProxies` class property, which you can also set yourself, for example in tests that call `[app handleRequest:]` without starting the server:
+
+```objc
+KamoRequest.trustedProxies = @[@"10.0.0.5", @"10.0.0.6"];
+```
 
 ## Content negotiation
 
