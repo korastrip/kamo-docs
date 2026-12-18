@@ -9,7 +9,7 @@ interface Props {
 }
 const { file, code, lang, type = true } = Astro.props;
 ---
-<div class="code-window relative">
+<div class="code-window relative min-w-0">
   <div class="absolute inset-0 translate-x-2.5 translate-y-2.5 bg-accent-soft" aria-hidden="true"></div>
   <div class="relative border border-line bg-surface">
     <div class="flex items-center gap-2 border-b border-line px-4 py-2.5 font-mono text-xs text-faint">

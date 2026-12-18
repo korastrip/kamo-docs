@@ -31,7 +31,7 @@ export default defineConfig({
                     type: 'element',
                     tagName: 'figcaption',
                     properties: {},
-                    children: [{ type: 'text', value: title }],
+                    children: [{ type: 'element', tagName: 'span', properties: { class: 'code-title' }, children: [{ type: 'text', value: title }] }],
                   },
                   ...root.children,
                 ],

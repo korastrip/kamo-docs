@@ -125,7 +125,15 @@ html {
   font-family: var(--font-mono);
 }
 
+.code-figure figcaption .code-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .copy-button {
+  flex: none;
   margin-left: auto;
   font-family: var(--font-sans);
   font-size: 0.7rem;
@@ -201,6 +209,7 @@ html {
 }
 
 .prose-kamo :not(pre) > code {
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: 0.85em;
   color: var(--ink);
