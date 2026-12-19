@@ -229,12 +229,18 @@ dispatch_release(timer);   // GNUstep: not managed by ARC
 
 ### Trying your code on Linux
 
-The quickest way to find these differences is to build and run your tests on Linux before you deploy. With the toolchain image, from your application's directory:
+The quickest way to find these differences is to build your application on Linux and run it there before you deploy. An application has no test runner of its own, but its commands make a good smoke test. With the toolchain image, from your application's directory:
 
 ```sh title="Terminal"
-docker run --rm -v "$PWD":/src -w /src kamo-toolchain \
-  sh -c 'cmake -S . -B build/linux -G Ninja -DKAMO_PATH= && cmake --build build/linux \
-         && DB_PATH=:memory: ./build/linux/blog routes'
+docker run --rm -v "$PWD":/src -w /src kamo-toolchain sh -ec '
+  cmake -S . -B build/linux -G Ninja -DKAMO_PATH=
+  cmake --build build/linux
+  app=build/linux/$(sed -n "s/^project(\([^ )]*\).*/\1/p" CMakeLists.txt)
+  $app routes
+  DB_PATH=:memory: $app migration:fresh --seed
+'
 ```
+
+This compiles every file of the application against GNUstep, boots it and lists its routes, then runs every migration and seeder on an in-memory database, so nothing is written to `database/`. The executable is named after the `project()` line of `CMakeLists.txt`, which the `sed` command reads, so the same command works for any application. `sh -e` stops at the first step that fails. To click through the pages as well, start the server in the container as shown in [the Docker image](#the-docker-image).
 
 `-DKAMO_PATH=` (empty) makes the build download Kamo from GitHub, in case the application points at a checkout that is not mounted in the container.

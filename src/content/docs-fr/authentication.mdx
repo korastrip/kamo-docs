@@ -178,7 +178,7 @@ Après une inscription, ou une connexion passée par un autre canal, connectez d
     if (!user) KamoAbort(500, error.localizedDescription);
 
     [ctx.auth login:user];
-    [ctx.session flash:@"notification" value:[NSString stringWithFormat:@"Welcome, %@!", user.name]];
+    [ctx.session flash:@"notification" value:[NSString stringWithFormat:@"Welcome, %@!", user.email]];
     [ctx redirectToRoute:@"home" params:nil];
     return nil;
 }
@@ -207,7 +207,7 @@ Après une inscription, ou une connexion passée par un autre canal, connectez d
 ```objc
 if (ctx.auth.isAuthenticated) {
     User *user = (User *)ctx.auth.user;
-    NSLog(@"%@ is here, via the %@ guard", user.name, ctx.auth.guard);
+    NSLog(@"%@ is here, via the %@ guard", user.email, ctx.auth.guard);
 }
 ```
 
@@ -413,7 +413,7 @@ Le middleware d’authentification partage deux variables avec toutes les vues r
 
 ```kamo title="resources/views/partials/nav.kamo"
 @if(user)
-  <span>{{ user.name }}</span>
+  <span>{{ user.email }}</span>
   <form method="POST" action="{{ route('logout') }}">
     {{ csrfField }}
     <button>Log out</button>

@@ -102,10 +102,10 @@ There are no `sum:`, `max:` or `avg:` helpers. Use `selectRaw:` (below) or a [ra
 By default a query selects `table.*`. `select:` replaces the list:
 
 ```objc
-NSArray<NSDictionary *> *rows = [[[KamoQuery table:@"users"] select:@[@"id", @"name"]] all];
+NSArray<NSDictionary *> *rows = [[[KamoQuery table:@"users"] select:@[@"id", @"email"]] all];
 ```
 
-Each entry can be a column (`title`), a qualified column (`posts.title`), every column of a table (`users.*`), `*`, or a column with an alias (`users.name as author`). On a model query, a bare property name is mapped to its column.
+Each entry can be a column (`title`), a qualified column (`posts.title`), every column of a table (`users.*`), `*`, or a column with an alias (`users.email as author`). On a model query, a bare property name is mapped to its column.
 
 `selectRaw:` appends a raw SQL expression to the select list. Use it for computed values:
 
@@ -123,15 +123,15 @@ When nothing was selected yet, `table.*` stays in front of the expression, so th
 When a model query selects columns that are not properties, such as an alias or a joined column, the values are kept on each instance. Read them with `attribute:`, or all at once with `extras`:
 
 ```objc
-Post *post = [[[[[Post query] select:@[@"posts.*", @"users.name as author_name"]]
+Post *post = [[[[[Post query] select:@[@"posts.*", @"users.email as author_email"]]
                 join:@"users" on:@"users.id" equals:@"posts.user_id"]
                where:@"posts.id" equals:@1]
               first];
 
-NSString *author = [post attribute:@"author_name"];
+NSString *author = [post attribute:@"author_email"];
 ```
 
-In [templates](/docs/views), extra columns are also reachable by name: `{{ post.author_name }}`. They are not included in the model's JSON output.
+In [templates](/docs/views), extra columns are also reachable by name: `{{ post.author_email }}`. They are not included in the model's JSON output.
 
 ## Joins
 
@@ -139,9 +139,9 @@ In [templates](/docs/views), extra columns are also reachable by name: `{{ post.
 
 ```objc
 NSArray<NSDictionary *> *rows = [[[[[KamoQuery table:@"posts"]
-                                     select:@[@"posts.id", @"posts.title", @"users.name as author"]]
+                                     select:@[@"posts.id", @"posts.title", @"users.email as author"]]
                                     join:@"users" on:@"users.id" equals:@"posts.user_id"]
-                                   where:@"users.name" equals:@"Ada"]
+                                   where:@"users.email" equals:@"ada@example.com"]
                                   all];
 // @[@{@"id": @1, @"title": @"Hello", @"author": @"Ada"}, ...]
 
@@ -187,8 +187,8 @@ Calling `where:` several times joins the conditions with `AND`.
 `orWhere:equals:` and `orWhere:op:value:` join their condition with `OR` instead:
 
 ```objc
-NSArray *rows = [[[[KamoQuery table:@"users"] where:@"name" equals:@"Ada"]
-                  orWhere:@"name" equals:@"Bob"]
+NSArray *rows = [[[[KamoQuery table:@"users"] where:@"email" equals:@"ada@example.com"]
+                  orWhere:@"email" equals:@"bob@example.com"]
                  all];
 ```
 

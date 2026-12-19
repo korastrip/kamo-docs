@@ -19,7 +19,7 @@ NSDictionary *data = [ctx validate:schema];
 
 In a controller, `[ctx validate:]` is all you need. When the input is invalid, it stops the request and answers for you: a `422` with the errors for API clients, or a redirect back to the form with the errors and the previous input for browsers.
 
-## Quick Start
+## Quick start
 
 Generate a validator class, which holds a schema built once:
 
@@ -81,7 +81,7 @@ And show the errors in the form:
 
 The rest of this page goes through each piece in detail.
 
-## Defining Schemas
+## Defining schemas
 
 `KamoV` is the schema factory. A schema for a whole form is an object schema whose keys are field names:
 
@@ -113,7 +113,7 @@ Since modifiers return new schemas, you can share a base and specialize it: `Kam
 | Type | Accepts | Output |
 | --- | --- | --- |
 | `KamoV.string` | `NSString` only (numbers and booleans fail) | `NSString` |
-| `KamoV.number` | `NSNumber` (not booleans), numeric strings such as `"42"`, `"-3.5"`, `"1e3"` | `NSNumber`, integral when the value is |
+| `KamoV.number` | `NSNumber` (not booleans), numeric strings such as `"42"`, `"-3.5"`, `"1e3"` | `NSNumber`: an integer when the value is a whole number (`"42"`, `"4.0"`, `"1e3"`), otherwise a double |
 | `KamoV.boolean` | `NSNumber`, and `"true"`, `"1"`, `"on"`, `"yes"` / `"false"`, `"0"`, `"off"`, `"no"` in any case | `@YES` / `@NO` |
 | `KamoV.date` | `NSDate`, ISO-8601 strings (see below) | `NSDate` |
 | `KamoV.enumOf(@[...])` | One of the choices. A form string `"2"` matches the choice `@2`. | The matching choice |
@@ -149,7 +149,7 @@ A value is **missing** when the key is absent, `NSNull`, or an empty string. Aft
 
 `nullable` is useful for updates: an empty field then explicitly sets the column to `NULL`, whereas an optional field would leave it untouched.
 
-## Rules and Transforms
+## Rules and transforms
 
 Rules and transforms run **in the order you write them**, and a field stops at its first failing rule. So `KamoV.string.trim.minLength(3)` trims before measuring, while `KamoV.string.minLength(3).trim` measures the untrimmed value. Put transforms first.
 
@@ -260,7 +260,7 @@ Besides the built-in string transforms, `.transform(...)` applies any function. 
 
 Transforms run in order with the rules, after the type check, so the block receives a value of the schema's type.
 
-## Custom Rules
+## Custom rules
 
 `.rule(name, block)` adds a rule of your own. The block returns `nil` when the value is valid, or a message otherwise:
 
@@ -308,7 +308,7 @@ KamoObjectSchema *schema = KamoV.object(@{
 });
 ```
 
-## Database Lookups
+## Database lookups
 
 `.unique(block)` and `.exists(block)` are rules meant for database checks. Return `YES` when the value is acceptable: unique (not taken yet), or existing:
 
@@ -341,7 +341,7 @@ NSDictionary *data = [ctx validate:[UpdateProfileValidator schema] meta:@{@"user
 A uniqueness check before inserting is a convenience for nice error messages, not a guarantee: two requests can pass it at the same time. Keep a unique index in the database as well.
 </Callout>
 
-## Error Messages
+## Error messages
 
 Every failure gets a message. Kamo looks for it in this order:
 
@@ -399,7 +399,7 @@ To change the wording for the whole application, for example to translate it, se
 
 Type failures use the type as their rule name (`string`, `number`, `boolean`, `date`, `enum`, `array`, `object`, `file`), and missing values use `required`.
 
-## Validating Requests
+## Validating requests
 
 ### In controllers
 
@@ -452,7 +452,7 @@ if ([data[@"amount"] doubleValue] > account.balance) {
 
 `+[KamoValidationException inputSafeToFlash:]` is the filter used for old input, if you need it elsewhere.
 
-## Showing Errors in Templates
+## Showing errors in templates
 
 [Templates](/docs/views) have helpers that read the flashed errors and old input:
 
@@ -498,7 +498,7 @@ ctx.locals[@"errors"] = errors.dictionary;
 return [ctx view:@"posts/create"];
 ```
 
-## Showing Errors in KamoHTML
+## Showing errors in KamoHTML
 
 [KamoHTML](/docs/kamo-html) pages read the same data from the session:
 
@@ -518,7 +518,7 @@ KamoNode *EmailField(KamoContext *ctx) {
 
 `KamoSessionErrorsKey` (`@"errors"`) and `KamoSessionOldInputKey` (`@"old"`) are the flash keys.
 
-## Validating Outside Requests
+## Validating outside requests
 
 `KamoValidator` runs a schema against any data, without raising: useful in commands, jobs, or to validate a JSON file.
 
@@ -560,7 +560,7 @@ NSNumber *quantity = [KamoValidator validateValue:@"42" schema:KamoV.number.inte
 
 Errors are reported field by field in alphabetical order within each object, depth first.
 
-## Validator Classes
+## Validator classes
 
 `kamo make:validator CreatePost` creates `app/Validators/CreatePostValidator.h` and `.m`, with a class method that builds the schema once:
 
@@ -579,7 +579,7 @@ NS_ASSUME_NONNULL_END
 
 Keeping schemas in their own classes lets several actions share them (`store` and the API's `store`, for example) and keeps controllers short. For small one-off schemas, a `static` inside the controller works just as well.
 
-## Errors and Exceptions
+## Errors and exceptions
 
 Validation never raises because of the data: wrong types, missing values and malformed input all become validation errors. Two things do raise:
 

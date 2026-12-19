@@ -81,7 +81,7 @@ Voici toutes les variables que Kamo lit lui-même. Les valeurs par défaut s’a
 | `LOG_LEVEL` | `info` | Le niveau minimal des lignes de log : `debug`, `info`, `warn`, `error` ou `silent`. |
 | `DB_PATH` | `database/app.sqlite3` | Le fichier de base SQLite, relatif à la racine du projet sauf s’il est absolu. `:memory:` fonctionne aussi. |
 | `SESSION_DRIVER` | `cookie` | Où sont stockées les sessions : `cookie` (chiffrées dans le cookie), `memory` (dans le processus) ou `file`. |
-| `SESSION_FILE_PATH` | `tmp/sessions` | Le répertoire du driver de session `file`, relatif au répertoire courant. |
+| `SESSION_FILE_PATH` | `<cwd>/tmp/sessions` | Le répertoire du driver de session `file`. `<cwd>` est le répertoire depuis lequel l’application a été lancée. |
 | `SESSION_MAX_AGE` | `7200` | Durée de vie de la session en secondes depuis la dernière écriture, et `Max-Age` du cookie. |
 | `SESSION_COOKIE_SECURE` | `true` en production, sinon `false` | Indique si le cookie de session reçoit l’attribut `Secure` (envoyé en HTTPS uniquement). |
 | `HASH_ITERATIONS` | `600000` | Le coût PBKDF2 utilisé pour hacher les mots de passe. |
@@ -110,7 +110,7 @@ Toute autre valeur (`staging`, par exemple) est acceptée, mais elle n’est ni 
 Définir `KAMO_ENV=production` modifie ces valeurs par défaut :
 
 - `APP_DEBUG` vaut `false` par défaut : les pages d’erreur ne montrent aucun détail de l’exception, et les templates sont compilés une fois puis mis en cache.
-- `APP_KEY` est obligatoire. Sans elle, chaque requête qui a besoin de la session répond 500 et le log explique pourquoi.
+- `APP_KEY` est obligatoire. Sans elle, chaque requête qui passe par le middleware de session répond 500 et le log explique pourquoi. Voir [clé manquante ou modifiée](#missing-and-changed-keys).
 - `SESSION_COOKIE_SECURE` vaut `true` par défaut : le navigateur n’envoie donc le cookie de session qu’en HTTPS.
 - Les commandes destructrices de base de données (`migration:rollback`, `migration:reset` et `migration:fresh`) refusent de s’exécuter sans `--force`.
 - La `WelcomePage` générée par `kamo new` référence `/css/tailwind.css` au lieu de charger Tailwind depuis son CDN.
@@ -278,6 +278,6 @@ kamo key:generate --show
 
 En développement et en test, une `APP_KEY` manquante produit un avertissement dans le log et Kamo utilise une clé aléatoire qui vit aussi longtemps que le processus. Tout fonctionne, mais les sessions ne survivent pas à un redémarrage : vous êtes donc déconnecté à chaque recompilation de `kamo serve --watch`.
 
-En production, une clé manquante est une erreur. Les commandes comme `migration:run` fonctionnent toujours, car rien n’y est chiffré, mais chaque requête qui touche à la session répond 500 et le log explique que `APP_KEY` n’est pas définie.
+En production, une clé manquante est une erreur. Les commandes comme `migration:run` fonctionnent toujours, car rien n’y est chiffré, et le serveur démarre. La clé est lue à la première requête : à partir de là, chaque requête qui passe par le middleware de session répond 500 et le log explique que `APP_KEY` n’est pas définie. Dans une application générée par `kamo new`, le middleware de session est global : cela concerne donc toutes les requêtes, sauf les fichiers de `public/`, que le middleware de fichiers statiques sert avant lui.
 
 <Callout type="warning">Gardez la même `APP_KEY` d’un déploiement à l’autre et sur tous les serveurs d’une même application. La changer invalide tous les cookies de session et tous les jetons CSRF (tout le monde est déconnecté), et tout ce que vous avez chiffré avec l’ancienne clé ne peut plus être déchiffré.</Callout>

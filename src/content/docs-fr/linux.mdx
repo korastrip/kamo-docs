@@ -229,12 +229,18 @@ Sous GNUstep, `stringByStandardizingPath` peut conserver une barre oblique final
 
 ### Essayer votre code sous Linux
 
-Le moyen le plus rapide de repérer ces différences est de compiler et lancer vos tests sous Linux avant de déployer. Avec l’image de la toolchain, depuis le dossier de votre application :
+Le moyen le plus rapide de repérer ces différences est de compiler votre application sous Linux et de l’y lancer avant de déployer. Une application n’a pas de lanceur de tests à elle, mais ses commandes font un bon test rapide (smoke test). Avec l’image de la toolchain, depuis le dossier de votre application :
 
 ```sh title="Terminal"
-docker run --rm -v "$PWD":/src -w /src kamo-toolchain \
-  sh -c 'cmake -S . -B build/linux -G Ninja -DKAMO_PATH= && cmake --build build/linux \
-         && DB_PATH=:memory: ./build/linux/blog routes'
+docker run --rm -v "$PWD":/src -w /src kamo-toolchain sh -ec '
+  cmake -S . -B build/linux -G Ninja -DKAMO_PATH=
+  cmake --build build/linux
+  app=build/linux/$(sed -n "s/^project(\([^ )]*\).*/\1/p" CMakeLists.txt)
+  $app routes
+  DB_PATH=:memory: $app migration:fresh --seed
+'
 ```
+
+Cette commande compile tous les fichiers de l’application avec GNUstep, la démarre et liste ses routes, puis exécute toutes les migrations et tous les seeders sur une base en mémoire : rien n’est écrit dans `database/`. L’exécutable porte le nom de la ligne `project()` de `CMakeLists.txt`, que la commande `sed` lit : la même commande fonctionne donc pour n’importe quelle application. `sh -e` s’arrête à la première étape qui échoue. Pour parcourir aussi les pages, lancez le serveur dans le conteneur comme dans [l’image Docker](#the-docker-image).
 
 `-DKAMO_PATH=` (vide) fait télécharger Kamo depuis GitHub par le build, au cas où l’application pointerait vers une copie du dépôt qui n’est pas montée dans le conteneur.

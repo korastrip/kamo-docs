@@ -57,7 +57,7 @@ Les modèles sont en général le choix le plus lisible, et ils exécutent vos h
 
 - (void)run:(KamoDatabase *)db {
     NSError *error = nil;
-    User *ada = [User create:@{@"name": @"Ada", @"email": @"ada@example.com", @"password": @"password123"}
+    User *ada = [User create:@{@"email": @"ada@example.com", @"password": @"password123"}
                        error:&error];
     if (!ada) [NSException raise:NSGenericException format:@"%@", error.localizedDescription];
 
@@ -202,7 +202,7 @@ Un seeder qui peut s’exécuter deux fois sans créer de doublons ni échouer s
     if ([User findBy:@"email" value:@"demo@example.com"]) return;
 
     NSError *error = nil;
-    User *demo = [User create:@{@"name": @"Demo", @"email": @"demo@example.com", @"password": @"password123"}
+    User *demo = [User create:@{@"email": @"demo@example.com", @"password": @"password123"}
                         error:&error];
     if (!demo) [NSException raise:NSGenericException format:@"%@", error.localizedDescription];
 

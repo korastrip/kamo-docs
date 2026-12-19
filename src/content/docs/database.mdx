@@ -266,7 +266,7 @@ When you expect a failure and want to handle it, catch the exception:
 @try {
     [[KamoQuery table:@"tags"] insert:@{@"name": @"objc"}];
 } @catch (NSException *exception) {
-    if (![exception.name isEqualToString:KamoDatabaseExceptionName]) @throw;
+    if (![exception.name isEqualToString:KamoDatabaseExceptionName]) @throw exception;
     NSError *cause = exception.userInfo[NSUnderlyingErrorKey];
     NSLog(@"insert failed (%ld): %@", (long)cause.code, cause.localizedDescription);
 }
@@ -280,22 +280,25 @@ If you write helpers of your own, `KamoRaiseDatabaseError(error)` raises the sam
 
 A transaction makes several statements succeed or fail together. `-transaction:error:` runs a block inside one:
 
-- Return `YES` from the block to commit.
-- Return `NO` to roll back. The method then returns `NO` with a `KamoDatabaseErrorRolledBack` error, unless the statement that failed already set one.
+- Return `YES` from the block to commit. If the commit itself fails, the method returns `NO` with SQLite's error.
+- Return `NO` to roll back. The method then returns `NO` with a `KamoDatabaseErrorRolledBack` error. The block cannot pass another error back: to know why a statement failed, keep its error in a `__block` variable declared before the block, as `stepError` below.
 - If the block raises, the transaction is rolled back and the exception is raised again.
 
 ```objc
 NSError *error = nil;
+__block NSError *stepError = nil;
 BOOL ok = [db transaction:^BOOL(KamoDatabase *tx) {
-    NSError *stepError = nil;
     if ([tx update:@"UPDATE accounts SET balance = balance - ? WHERE id = ?" params:@[@50, @1] error:&stepError] != 1) {
-        return NO;
+        return NO;   // stepError is nil when the statement ran but changed no row
     }
     if ([tx update:@"UPDATE accounts SET balance = balance + ? WHERE id = ?" params:@[@50, @2] error:&stepError] != 1) {
         return NO;
     }
     return YES;
 } error:&error];
+if (!ok) {
+    NSLog(@"transfer failed: %@", (stepError ?: error).localizedDescription);
+}
 ```
 
 Transactions start with `BEGIN IMMEDIATE`, which takes SQLite's write lock up front. That avoids the "database is locked" failures a deferred transaction can hit when it tries to upgrade from reading to writing halfway through.
@@ -308,7 +311,7 @@ Models and the query builder use the default database. When `db` is the default 
 KamoDatabase *db = [KamoDatabase defaultDatabase];
 [db transaction:^BOOL(KamoDatabase *tx) {
     NSError *saveError = nil;
-    User *ada = [User create:@{@"name": @"Ada", @"email": @"ada@example.com", @"password": @"secret123"}
+    User *ada = [User create:@{@"email": @"ada@example.com", @"password": @"secret123"}
                        error:&saveError];
     if (!ada) return NO;
 
@@ -372,7 +375,7 @@ NSArray<NSString *> *columns = [db columnsOfTable:@"posts"];   // @[@"id", @"use
 NSArray<NSString *> *tables = [db tableNames];                 // user tables, sorted, without sqlite_*
 ```
 
-`columnsOfTable:` returns an empty array for a table that does not exist. Migrations have the same checks as `hasTable:` and `hasColumn:inTable:` on the [schema builder](/docs/migrations#tables).
+`columnsOfTable:` returns an empty array for a table that does not exist. In migrations, the [schema builder](/docs/migrations#checking-for-tables-and-columns) has the same checks: `hasTable:` and `hasColumn:inTable:`.
 
 For interactive work, the `sqlite3` shell works on the same file, even while the server runs:
 

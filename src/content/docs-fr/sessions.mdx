@@ -24,12 +24,12 @@ SESSION_MAX_AGE=7200
 | Variable | Par défaut | Rôle |
 | --- | --- | --- |
 | `SESSION_DRIVER` | `cookie` | `cookie`, `memory` ou `file` |
-| `SESSION_FILE_PATH` | `<cwd>/tmp/sessions` | Répertoire utilisé par le driver file |
+| `SESSION_FILE_PATH` | `<cwd>/tmp/sessions` | Répertoire utilisé par le driver file ; `<cwd>` est le répertoire depuis lequel l’application a été lancée |
 | `SESSION_MAX_AGE` | `7200` | Durée de vie en secondes, comptée depuis la dernière écriture |
 | `SESSION_COOKIE_SECURE` | `true` en production | Ajoute l’attribut `Secure` au cookie |
 | `APP_KEY` | aucune | Chiffre les sessions en cookie et signe les identifiants de session |
 
-`APP_KEY` est obligatoire en production ; sans elle, chaque requête répond 500 et le log explique pourquoi. En développement et en test, Kamo écrit un avertissement dans le log et utilise une clé temporaire : les sessions ne survivent donc pas à un redémarrage. `kamo new` écrit une clé pour vous et `kamo key:generate` en crée une nouvelle. Voir [Hachage et chiffrement](/fr/docs/hashing-encryption#the-application-key) pour les formats acceptés.
+`APP_KEY` est obligatoire en production. Sans elle, le serveur démarre quand même, mais chaque requête qui passe par le middleware de session répond 500 et le log explique pourquoi. Dans une application générée par `kamo new`, ce middleware est global : seuls les fichiers de `public/` sont encore servis. En développement et en test, Kamo écrit un avertissement dans le log et utilise une clé temporaire : les sessions ne survivent donc pas à un redémarrage. `kamo new` écrit une clé pour vous et `kamo key:generate` en crée une nouvelle. Voir [Hachage et chiffrement](/fr/docs/hashing-encryption#the-application-key) pour les formats acceptés.
 
 <Callout type="warning">
 Gardez la même `APP_KEY` d’un déploiement à l’autre. La changer invalide toutes les sessions, ce qui déconnecte tout le monde.

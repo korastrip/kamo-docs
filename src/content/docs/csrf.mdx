@@ -11,7 +11,7 @@ Kamo blocks this with the synchronizer token pattern. Each session gets a random
 
 This page also covers `KamoShieldMiddleware`, which adds security headers such as `X-Frame-Options` and, if you want them, HSTS and a Content Security Policy.
 
-## How It Works
+## How it works
 
 `KamoCSRFMiddleware` runs on every request:
 
@@ -40,7 +40,7 @@ Registering it before the session middleware raises an exception on the first re
 The token is created on the first request that goes through the middleware, so every visitor gets a session cookie as soon as CSRF protection is on, even before logging in.
 </Callout>
 
-## Forms in Templates
+## Forms in templates
 
 Print the `csrfField` variable inside every form that uses `POST`. It renders a hidden input, and prints unescaped because it is a `KamoRenderable`:
 
@@ -90,7 +90,7 @@ Form(@"space-y-4", @{@"method": @"post", @"action": @"/posts"}, ^{
 
 `KamoCSRFToken(ctx)` returns the session's token, creating it if needed, or `nil` when there is no session.
 
-## JavaScript Requests
+## JavaScript requests
 
 For `fetch` calls and other scripts, send the token in the `X-CSRF-Token` header. Put it in a meta tag in your layout:
 
@@ -111,7 +111,7 @@ await fetch('/posts/42/like', {
 
 A JSON body with a `_csrf` key works too, but the header is simpler since it does not touch your payload.
 
-## Excluding Routes
+## Excluding routes
 
 Some endpoints cannot send a token: payment provider webhooks, for example. List them in `exceptPaths`:
 
@@ -143,7 +143,7 @@ csrf.headerName = @"X-XSRF-Token";   // default @"X-CSRF-Token"
 `csrfField` and `csrfField()` always render a field named `_csrf`. If you change `fieldName`, write the hidden input yourself with `csrfToken`.
 </Callout>
 
-## Security Headers
+## Security headers
 
 `KamoShieldMiddleware` adds a handful of response headers that close common holes. Register it early, as new applications do:
 

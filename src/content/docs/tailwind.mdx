@@ -17,7 +17,7 @@ None of these need Node.js. In development, `TailwindCDN()` compiles classes in 
 
 All of this is available through `#import <Kamo/Kamo.h>`, or `#import <KamoHTML/KamoHTML.h>` on its own.
 
-## Combining Classes
+## Combining classes
 
 `Tw()` joins class lists, like `clsx`. It takes any number of arguments, with no terminator:
 
@@ -44,7 +44,7 @@ Duplicate classes are removed, keeping the first occurrence. If you already have
 `Tw` does not resolve conflicts: `Tw(@"p-2", @"p-4")` keeps both classes, and which one applies depends on the order of the rules in the generated CSS, not on the order in the `class` attribute. Use `TwMerge` when classes may conflict.
 </Callout>
 
-## Merging Conflicting Classes
+## Merging conflicting classes
 
 `TwMerge()` is `Tw()` followed by conflict resolution: when two classes set the same thing, the last one wins. This is what makes components overridable, since the caller's classes come after the defaults:
 
@@ -99,7 +99,7 @@ For these, both classes are kept, so avoid passing conflicting values from both 
 
 `+[KamoTailwind groupForClass:]` returns the conflict group of a single class (`@"p-4"` gives `@"p"`, `@"hover:text-red-500"` gives `@"text-color"`), or `nil` when the class is unknown. It is there to understand why two classes do or do not conflict.
 
-## Component Variants
+## Component variants
 
 `KamoVariants` describes the classes of a component with several looks, like `cva` or `tailwind-variants`: base classes, named variants with one class string per value, default values, and compound variants that apply when several values are selected together.
 
@@ -244,7 +244,7 @@ P(toneClasses[tone] ?: @"text-gray-600", message);
 
 The browser build does not have this limitation, since it sees the final DOM. That is why a dynamic class can look fine in development and disappear in production: when it happens, look for a class name built from pieces.
 
-## Tailwind in .kamo Templates
+## Tailwind in .kamo templates
 
 Tailwind works the same way in [templates](/docs/views). In development, add the browser build to your layout:
 

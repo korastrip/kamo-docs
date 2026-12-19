@@ -266,7 +266,7 @@ Quand vous vous attendez à un échec et voulez le gérer, interceptez l’excep
 @try {
     [[KamoQuery table:@"tags"] insert:@{@"name": @"objc"}];
 } @catch (NSException *exception) {
-    if (![exception.name isEqualToString:KamoDatabaseExceptionName]) @throw;
+    if (![exception.name isEqualToString:KamoDatabaseExceptionName]) @throw exception;
     NSError *cause = exception.userInfo[NSUnderlyingErrorKey];
     NSLog(@"insert failed (%ld): %@", (long)cause.code, cause.localizedDescription);
 }
@@ -280,22 +280,25 @@ Si vous écrivez vos propres helpers, `KamoRaiseDatabaseError(error)` lève le m
 
 Une transaction fait réussir ou échouer plusieurs requêtes ensemble. `-transaction:error:` exécute un block à l’intérieur d’une transaction :
 
-- Renvoyez `YES` depuis le block pour valider (commit).
-- Renvoyez `NO` pour annuler (rollback). La méthode renvoie alors `NO` avec une erreur `KamoDatabaseErrorRolledBack`, sauf si la requête qui a échoué en a déjà défini une.
+- Renvoyez `YES` depuis le block pour valider (commit). Si le commit lui-même échoue, la méthode renvoie `NO` avec l’erreur de SQLite.
+- Renvoyez `NO` pour annuler (rollback). La méthode renvoie alors `NO` avec une erreur `KamoDatabaseErrorRolledBack`. Le block ne peut pas renvoyer une autre erreur : pour savoir pourquoi une requête a échoué, gardez son erreur dans une variable `__block` déclarée avant le block, comme `stepError` ci-dessous.
 - Si le block lève une exception, la transaction est annulée et l’exception est relancée.
 
 ```objc
 NSError *error = nil;
+__block NSError *stepError = nil;
 BOOL ok = [db transaction:^BOOL(KamoDatabase *tx) {
-    NSError *stepError = nil;
     if ([tx update:@"UPDATE accounts SET balance = balance - ? WHERE id = ?" params:@[@50, @1] error:&stepError] != 1) {
-        return NO;
+        return NO;   // stepError vaut nil si la requête s’est exécutée sans modifier de ligne
     }
     if ([tx update:@"UPDATE accounts SET balance = balance + ? WHERE id = ?" params:@[@50, @2] error:&stepError] != 1) {
         return NO;
     }
     return YES;
 } error:&error];
+if (!ok) {
+    NSLog(@"transfer failed: %@", (stepError ?: error).localizedDescription);
+}
 ```
 
 Les transactions commencent par `BEGIN IMMEDIATE`, qui prend d’emblée le verrou d’écriture de SQLite. Cela évite les échecs « database is locked » qu’une transaction différée peut rencontrer quand elle tente de passer de la lecture à l’écriture en cours de route.
@@ -308,7 +311,7 @@ Les modèles et le query builder utilisent la base de données par défaut. Quan
 KamoDatabase *db = [KamoDatabase defaultDatabase];
 [db transaction:^BOOL(KamoDatabase *tx) {
     NSError *saveError = nil;
-    User *ada = [User create:@{@"name": @"Ada", @"email": @"ada@example.com", @"password": @"secret123"}
+    User *ada = [User create:@{@"email": @"ada@example.com", @"password": @"secret123"}
                        error:&saveError];
     if (!ada) return NO;
 
@@ -372,7 +375,7 @@ NSArray<NSString *> *columns = [db columnsOfTable:@"posts"];   // @[@"id", @"use
 NSArray<NSString *> *tables = [db tableNames];                 // tables utilisateur, triées, sans sqlite_*
 ```
 
-`columnsOfTable:` renvoie un tableau vide pour une table qui n’existe pas. Les migrations disposent des mêmes vérifications avec `hasTable:` et `hasColumn:inTable:` sur le [schema builder](/fr/docs/migrations#tables).
+`columnsOfTable:` renvoie un tableau vide pour une table qui n’existe pas. Dans les migrations, le [schema builder](/fr/docs/migrations#checking-for-tables-and-columns) propose les mêmes vérifications : `hasTable:` et `hasColumn:inTable:`.
 
 Pour un usage interactif, le shell `sqlite3` fonctionne sur le même fichier, même pendant que le serveur tourne :
 

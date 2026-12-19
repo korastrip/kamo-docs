@@ -102,10 +102,10 @@ Il n’existe pas de helpers `sum:`, `max:` ou `avg:`. Utilisez `selectRaw:` (vo
 Par défaut, une requête sélectionne `table.*`. `select:` remplace cette liste :
 
 ```objc
-NSArray<NSDictionary *> *rows = [[[KamoQuery table:@"users"] select:@[@"id", @"name"]] all];
+NSArray<NSDictionary *> *rows = [[[KamoQuery table:@"users"] select:@[@"id", @"email"]] all];
 ```
 
-Chaque entrée peut être une colonne (`title`), une colonne qualifiée (`posts.title`), toutes les colonnes d’une table (`users.*`), `*`, ou une colonne avec un alias (`users.name as author`). Dans une requête de modèle, un nom de propriété seul est converti en sa colonne.
+Chaque entrée peut être une colonne (`title`), une colonne qualifiée (`posts.title`), toutes les colonnes d’une table (`users.*`), `*`, ou une colonne avec un alias (`users.email as author`). Dans une requête de modèle, un nom de propriété seul est converti en sa colonne.
 
 `selectRaw:` ajoute une expression SQL brute à la liste des colonnes. Servez-vous-en pour les valeurs calculées :
 
@@ -123,15 +123,15 @@ Si rien n’a encore été sélectionné, `table.*` reste devant l’expression 
 Quand une requête de modèle sélectionne des colonnes qui ne sont pas des propriétés, comme un alias ou une colonne jointe, les valeurs sont conservées sur chaque instance. Lisez-les avec `attribute:`, ou toutes à la fois avec `extras` :
 
 ```objc
-Post *post = [[[[[Post query] select:@[@"posts.*", @"users.name as author_name"]]
+Post *post = [[[[[Post query] select:@[@"posts.*", @"users.email as author_email"]]
                 join:@"users" on:@"users.id" equals:@"posts.user_id"]
                where:@"posts.id" equals:@1]
               first];
 
-NSString *author = [post attribute:@"author_name"];
+NSString *author = [post attribute:@"author_email"];
 ```
 
-Dans les [templates](/fr/docs/views), les colonnes supplémentaires sont aussi accessibles par leur nom : `{{ post.author_name }}`. Elles ne figurent pas dans la sortie JSON du modèle.
+Dans les [templates](/fr/docs/views), les colonnes supplémentaires sont aussi accessibles par leur nom : `{{ post.author_email }}`. Elles ne figurent pas dans la sortie JSON du modèle.
 
 ## Jointures
 
@@ -139,9 +139,9 @@ Dans les [templates](/fr/docs/views), les colonnes supplémentaires sont aussi a
 
 ```objc
 NSArray<NSDictionary *> *rows = [[[[[KamoQuery table:@"posts"]
-                                     select:@[@"posts.id", @"posts.title", @"users.name as author"]]
+                                     select:@[@"posts.id", @"posts.title", @"users.email as author"]]
                                     join:@"users" on:@"users.id" equals:@"posts.user_id"]
-                                   where:@"users.name" equals:@"Ada"]
+                                   where:@"users.email" equals:@"ada@example.com"]
                                   all];
 // @[@{@"id": @1, @"title": @"Hello", @"author": @"Ada"}, ...]
 
@@ -187,8 +187,8 @@ Appeler `where:` plusieurs fois relie les conditions par `AND`.
 `orWhere:equals:` et `orWhere:op:value:` relient plutôt leur condition par `OR` :
 
 ```objc
-NSArray *rows = [[[[KamoQuery table:@"users"] where:@"name" equals:@"Ada"]
-                  orWhere:@"name" equals:@"Bob"]
+NSArray *rows = [[[[KamoQuery table:@"users"] where:@"email" equals:@"ada@example.com"]
+                  orWhere:@"email" equals:@"bob@example.com"]
                  all];
 ```
 

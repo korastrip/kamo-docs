@@ -174,7 +174,7 @@ NSArray<Post *> *posts = [[[[Post query] preload:@"author"] orderByDesc:@"create
 
 for (Post *post in posts) {
     User *author = [post preloaded:@"author"];
-    NSLog(@"%@ by %@", post.title, author.name);
+    NSLog(@"%@ by %@", post.title, author.email);
 }
 ```
 
@@ -219,7 +219,7 @@ NSArray<User *> *users = [[[User query] preload:@"posts.replies"] all];
 for (User *user in users) {
     for (Post *post in [user preloaded:@"posts"]) {
         NSArray<Reply *> *replies = [post preloaded:@"replies"];
-        NSLog(@"%@: %@ has %lu replies", user.name, post.title, (unsigned long)replies.count);
+        NSLog(@"%@: %@ has %lu replies", user.email, post.title, (unsigned long)replies.count);
     }
 }
 ```
@@ -305,25 +305,25 @@ Les templates lisent les valeurs par key-value coding, qui appelle la méthode d
 @property (nonatomic, strong, nullable) NSNumber *userId;
 @property (nonatomic, copy, nullable) NSString *title;
 
-/// En lecture seule, donc pas une colonne : le nom de l’auteur pour les vues.
-@property (nonatomic, copy, readonly, nullable) NSString *authorName;
+/// En lecture seule, donc pas une colonne : l’e-mail de l’auteur pour les vues.
+@property (nonatomic, copy, readonly, nullable) NSString *authorEmail;
 
 - (KamoQuery<User *> *)author;
 @end
 ```
 
 ```objc title="app/Models/Post.m"
-- (NSString *)authorName {
+- (NSString *)authorEmail {
     if (![self isPreloaded:@"author"]) [self load:@"author"];
     User *author = [self preloaded:@"author"];
-    return author.name;
+    return author.email;
 }
 ```
 
 ```kamo title="resources/views/components/post_card.kamo"
 <article class="card">
   <h2>{{ post.title }}</h2>
-  <p class="muted">by {{ post.authorName }}</p>
+  <p class="muted">by {{ post.authorEmail }}</p>
 </article>
 ```
 
@@ -373,15 +373,20 @@ User *ada = [User findBy:@"email" value:@"ada@example.com"];
 [ada delete:&error];   // les articles et les réponses d’Ada disparaissent aussi
 ```
 
-Enregistrer une ligne qui pointe vers un parent inexistant échoue avec une erreur de contrainte :
+Enregistrer une ligne qui pointe vers un parent inexistant échoue avec une erreur de contrainte. Définissez les clés étrangères comme propriétés, puisqu’elles restent généralement hors de `+fillable` (un `create:` avec `post_id` l’ignorerait alors et échouerait plutôt sur `NOT NULL`) :
 
 ```objc
 NSError *error = nil;
-Reply *reply = [Reply create:@{@"post_id": @999, @"body": @"dangling"} error:&error];
-if (!reply && (error.code & 0xff) == 19) {
-    // FOREIGN KEY constraint failed
+Reply *reply = [Reply new];
+reply.postId = @999;     // aucun article n’a cet id
+reply.userId = user.id;
+reply.body = @"dangling";
+if (![reply save:&error] && error.code == 787) {
+    // SQLITE_CONSTRAINT_FOREIGNKEY : « FOREIGN KEY constraint failed »
 }
 ```
+
+`787` est le code étendu de SQLite pour une violation de clé étrangère ; `(error.code & 0xff) == 19` correspondrait aussi aux autres contraintes, comme `NOT NULL` ou `UNIQUE`. Voir [gérer les erreurs](/fr/docs/database#handling-errors).
 
 À garder en tête :
 

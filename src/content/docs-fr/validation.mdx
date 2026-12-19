@@ -113,7 +113,7 @@ Comme les modificateurs renvoient de nouveaux schémas, vous pouvez partager une
 | Type | Accepte | Sortie |
 | --- | --- | --- |
 | `KamoV.string` | `NSString` uniquement (les nombres et les booléens échouent) | `NSString` |
-| `KamoV.number` | `NSNumber` (sauf les booléens), chaînes numériques comme `"42"`, `"-3.5"`, `"1e3"` | `NSNumber`, entier si la valeur l’est |
+| `KamoV.number` | `NSNumber` (sauf les booléens), chaînes numériques comme `"42"`, `"-3.5"`, `"1e3"` | `NSNumber` : un entier quand la valeur est un nombre entier (`"42"`, `"4.0"`, `"1e3"`), sinon un double |
 | `KamoV.boolean` | `NSNumber`, et `"true"`, `"1"`, `"on"`, `"yes"` / `"false"`, `"0"`, `"off"`, `"no"` quelle que soit la casse | `@YES` / `@NO` |
 | `KamoV.date` | `NSDate`, chaînes ISO-8601 (voir plus bas) | `NSDate` |
 | `KamoV.enumOf(@[...])` | L’une des valeurs proposées. La chaîne de formulaire `"2"` correspond à la valeur `@2`. | La valeur correspondante |

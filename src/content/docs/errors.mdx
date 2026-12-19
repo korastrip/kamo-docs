@@ -93,7 +93,7 @@ APP_DEBUG=true
 
 Messages of 4xx errors are always shown, so write them for your users. The reason of a 500 is hidden in production because it often contains internals (SQL, file paths). Never run production with `APP_DEBUG=true`.
 
-## Customising error responses
+## Customizing error responses
 
 Set `app.errorHandler` at boot to render errors yourself. It receives the context, the final status code and the exception, and returns `YES` if it wrote the response, or `NO` to let Kamo write the default one. By the time it runs, the status is already set and the body has been cleared.
 

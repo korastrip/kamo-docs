@@ -24,7 +24,7 @@ The handler returns a `KamoNode`. Nodes adopt `KamoRenderable`, so Kamo sends th
 
 KamoHTML and [`.kamo` templates](/docs/views) are two ways to produce the same output, and you can mix them in one application: use templates for content-heavy pages, and KamoHTML for component-heavy pages and anywhere you want the compiler's help.
 
-## Getting Started
+## Getting started
 
 KamoHTML ships with Kamo. Import the umbrella header, which every generated file already does:
 
@@ -106,7 +106,7 @@ A few names are taken by macOS headers, so their functions are renamed:
 
 There is no `B`, `I`, `S` or `U` (`I` is a macro in `<complex.h>`). Use the semantic tags instead (`Strong`, `Em`, `Del`, `Ins`), or `Element(@"b", ...)` when you really want the presentational ones.
 
-## How Building Works
+## How building works
 
 When a tag function runs, it creates a node, appends it to the element whose block is currently running, runs its own children block with itself as the current element, and returns the node. The block runs synchronously, before the function returns.
 
@@ -215,7 +215,7 @@ Setting an attribute that already exists keeps its position and replaces its val
 `Attr(name, BOOL)` is for boolean attributes only. `Attr(@"rows", 3)` compiles, because `3` converts to `BOOL`, and renders a bare `rows` attribute. Pass numbers as strings (`Attr(@"rows", @"3")`) or in the dictionary (`@{@"rows": @3}`).
 </Callout>
 
-## Escaping and Raw
+## Escaping and raw
 
 Text nodes and every attribute value, classes included, are escaped (`& < > " '`). You can put user input anywhere in a KamoHTML tree without thinking about it:
 
@@ -242,7 +242,7 @@ Li(@"flex items-center gap-2", ^{
 Text inside `Script` and `StyleTag` is escaped like any other text, which breaks JavaScript and CSS that contain quotes or `<`. Load scripts with `Script(nil, @{@"src": @"/js/app.js"})`, or wrap trusted inline code in `Raw()`: `Script(^{ Raw(@"document.body.dataset.ready = 'yes';"); })`. Never put user input in a `Raw()` node.
 </Callout>
 
-## Documents and Layouts
+## Documents and layouts
 
 `Document` produces a complete page: the doctype, `<html lang="en">`, a `<head>` with the charset, viewport and title, then `<body>`. It comes in three forms:
 
@@ -331,7 +331,7 @@ For components with several looks (sizes, intents, tones), describe the classes 
 Do not name a component like a tag (`Button`, `Header`, `Label`): the names clash with the tag functions. Prefer `PrimaryButton`, `PageHeader`, `FieldLabel`.
 </Callout>
 
-## Returning Nodes From Handlers
+## Returning nodes from handlers
 
 A handler or controller action can return a node directly. It is rendered and sent with `Content-Type: text/html`:
 
@@ -409,7 +409,7 @@ P(@"text-red-600", (NSString *)[errors[@"title"] firstObject]);
 
 **Helpers need a block.** `Attr`, `AddClass`, `Data` and the other attribute helpers raise when called outside a children block.
 
-## Thread Safety
+## Thread safety
 
 The "current element" is tracked per thread, so different requests build their pages concurrently on GCD threads without any locking.
 
@@ -431,7 +431,7 @@ static KamoNode *SiteFooter(void) {
 Child(SiteFooter());
 ```
 
-## API Summary
+## API summary
 
 | Header | Contents |
 | --- | --- |

@@ -584,7 +584,7 @@ partials/sidebar.kamo:12: unknown helper 'popularTags'
 
 Through `[ctx view:]`, a failure raises a 500 `KamoHTTPException` whose message is `Cannot render view "posts/index": ` followed by that description. In debug mode you see it on the error page; in production the visitor gets a generic 500 page.
 
-<Callout type="warning">In production, the reason of a template error is not shown and the default error handling does not log it either (only the request line with its 500 status appears). Check templates with `compileView:error:` at boot, and use an [`errorHandler`](/docs/errors#customising-error-responses) if you want these failures in your logs.</Callout>
+<Callout type="warning">In production, the reason for a template error is not shown and the default error handling does not log it either (only the request line with its 500 status appears). Check templates with `compileView:error:` at boot, and use an [`errorHandler`](/docs/errors#customizing-error-responses) if you want these failures in your logs.</Callout>
 
 ## Thread safety
 

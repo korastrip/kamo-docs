@@ -229,7 +229,7 @@ Pour les clés entières, les deux acceptent une chaîne, comme un paramètre de
 
 ```objc
 User *user = [User findBy:@"email" value:@"ada@example.com"];
-User *admin = [User findBy:@"isAdmin" value:@YES];
+Post *firstPost = [Post findBy:@"userId" value:user.id];
 Post *post = [Post findByOrFail:@"slug" value:[ctx param:@"slug"]];
 ```
 
@@ -272,12 +272,12 @@ NSInteger count = [[Post published] count];
 Les colonnes sans propriété, qu’elles existent dans la table ou qu’elles proviennent d’une jointure ou d’un `select` calculé, sont conservées sur l’instance. `attribute:` lit n’importe quelle colonne ou valeur supplémentaire par son nom, et `extras` renvoie toutes les valeurs supplémentaires :
 
 ```objc
-Post *post = [[[[Post query] select:@[@"posts.*", @"users.name as author_name"]]
+Post *post = [[[[Post query] select:@[@"posts.*", @"users.email as author_email"]]
                 join:@"users" on:@"users.id" equals:@"posts.user_id"]
                first];
 
-NSString *author = [post attribute:@"author_name"];
-NSDictionary *extras = post.extras;   // @{@"author_name": @"Ada"}
+NSString *author = [post attribute:@"author_email"];
+NSDictionary *extras = post.extras;   // @{@"author_email": @"ada@example.com"}
 ```
 
 Les valeurs supplémentaires sont en lecture seule : elles ne sont jamais enregistrées et n’apparaissent pas dans la sortie JSON.
@@ -290,7 +290,7 @@ Les valeurs supplémentaires sont en lecture seule : elles ne sont jamais enregi
 
 ```objc
 NSError *error = nil;
-User *user = [User create:@{@"name": @"Ada", @"email": @"ada@example.com", @"password": @"secret123"}
+User *user = [User create:@{@"email": @"ada@example.com", @"password": @"secret123"}
                     error:&error];
 if (!user) {
     NSLog(@"could not create the user: %@", error.localizedDescription);
@@ -344,11 +344,11 @@ Pour modifier de nombreuses lignes en une seule instruction, utilisez le query b
 
 ## Assignation de masse
 
-Copier tout un dictionnaire de saisies de la requête sur un modèle est pratique, et dangereux : un utilisateur qui ajoute `is_admin=1` à un formulaire d’inscription ne doit pas devenir administrateur. `+fillable` liste les propriétés qui peuvent être assignées de cette façon :
+Copier tout un dictionnaire de saisies de la requête sur un modèle est pratique, et dangereux : un utilisateur qui ajoute `is_admin=1` à un formulaire d’inscription ne doit pas devenir administrateur. `+fillable` liste les propriétés qui peuvent être assignées de cette façon. Le modèle `User` généré par `kamo new` n’accepte que l’e-mail et le mot de passe :
 
 ```objc title="app/Models/User.m"
 + (NSArray<NSString *> *)fillable {
-    return @[@"name", @"email", @"password"];
+    return @[@"email", @"password"];
 }
 ```
 
@@ -474,9 +474,9 @@ ou pour le slug d’un post (avec une propriété et une colonne `slug`) :
 
 Pour empêcher une écriture depuis un hook « before », levez une exception. Elle se propage hors de `save:` (ou de `delete:`) au lieu d’être transformée en `NSError` ; dans un handler, utilisez donc `KamoAbort` avec le statut voulu :
 
-```objc title="app/Models/User.m"
+```objc title="app/Models/Post.m"
 - (void)beforeDelete {
-    if (self.isAdmin) KamoAbort(403, @"Administrators cannot be deleted");
+    if (self.published) KamoAbort(409, @"Unpublish the post before deleting it");
 }
 ```
 
@@ -503,7 +503,7 @@ Les modèles adoptent `KamoJSONRepresentable` : un handler peut donc renvoyer co
   "published": true,
   "created_at": "2026-12-18T12:00:00.000Z",
   "updated_at": "2026-12-18T12:00:00.000Z",
-  "author": { "id": 1, "name": "Demo", "created_at": "2026-12-18T12:00:00.000Z", "updated_at": "2026-12-18T12:00:00.000Z" }
+  "author": { "id": 1, "email": "demo@example.com", "created_at": "2026-12-18T12:00:00.000Z", "updated_at": "2026-12-18T12:00:00.000Z" }
 }
 ```
 
@@ -550,7 +550,7 @@ Passez les modèles à une [vue](/fr/docs/views) comme n’importe quelle autre 
 @end
 ```
 
-Les colonnes supplémentaires issues de jointures sont accessibles par leur nom (`{{ post.author_name }}`). Les propriétés `readonly` sont un moyen propre de fournir des valeurs calculées aux templates sans en faire des colonnes ; pour les modèles liés, voir [les relations dans les templates](/fr/docs/relationships#relationships-in-templates).
+Les colonnes supplémentaires issues de jointures sont accessibles par leur nom (`{{ post.author_email }}`). Les propriétés `readonly` sont un moyen propre de fournir des valeurs calculées aux templates sans en faire des colonnes ; pour les modèles liés, voir [les relations dans les templates](/fr/docs/relationships#relationships-in-templates).
 
 ## Modèles et authentification
 

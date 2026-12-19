@@ -13,7 +13,7 @@ Kamo's security module sits on top of OpenSSL's libcrypto and exposes three tool
 
 All three are safe to use from any thread. They come with `#import <Kamo/Kamo.h>`, or `#import <KamoSecurity/KamoSecurity.h>` on its own.
 
-## Hashing Passwords
+## Hashing passwords
 
 Never store passwords, only hashes. `KamoHash` uses PBKDF2-HMAC-SHA256 with a random salt per password and 600,000 iterations by default, the OWASP 2023 recommendation:
 
@@ -81,7 +81,7 @@ if ([hasher verify:password againstHash:user.password] && [hasher needsRehash:us
 
 `KamoAuth` does this for you after a successful login, when your user provider implements `updatePasswordHash` (see [User Providers](/docs/authentication#user-providers)).
 
-## The Application Key
+## The application key
 
 Everything that encrypts or signs derives its keys from `APP_KEY`. Two formats are accepted:
 
@@ -98,7 +98,7 @@ kamo key:generate   # writes a new APP_KEY to .env
 
 A key that is set but too short raises when it is first used. When `APP_KEY` is missing:
 
-- in production, it raises, so every request that needs a session answers 500 and the log tells you to run `kamo key:generate`;
+- in production, it raises, so every request that goes through the session middleware answers 500 (in a generated application, every request except the files of `public/`) and the log tells you to run `kamo key:generate`;
 - in development and tests, Kamo logs a warning and uses a random temporary key, so sessions and encrypted values do not survive a restart.
 
 Commands that never serve HTTP, such as `migration:run`, work without a key.
@@ -109,7 +109,7 @@ Treat `APP_KEY` like a password: keep it out of version control and use a differ
 
 Kamo never uses the raw key directly. It derives two independent 32-byte keys with HKDF-SHA256 (salt `kamo`, info `kamo:encrypt` and `kamo:sign`), so the same secret is never used for two algorithms.
 
-## Encrypting Values
+## Encrypting values
 
 `KamoEncrypter` encrypts with AES-256-GCM, which provides both confidentiality and integrity: a modified value does not decrypt to garbage, it fails to decrypt at all.
 
@@ -141,7 +141,7 @@ Every call takes a `purpose` string, mixed into the authenticated data (encrypti
 
 Use a distinct, descriptive purpose per use: `@"unsubscribe"`, `@"invite"`, `@"users.ssn"`. Kamo itself uses `session` (cookie sessions) and `session-id` (signed session ids), so do not reuse those.
 
-## Signing Values
+## Signing values
 
 Sometimes a value does not need to be secret, only tamper-proof: a user id in an unsubscribe link, a cart id in a cookie. Signing keeps the value readable and appends an HMAC-SHA256:
 
@@ -183,7 +183,7 @@ if (parts.count != 2 || parts[1].doubleValue < [[NSDate date] timeIntervalSince1
 
 Such values are stateless: you cannot revoke one before it expires, and it works any number of times. For single-use secrets such as password reset links, generate a random token instead, store its SHA-256 hash with an expiry, and delete it once used, the way [API tokens](/docs/authentication#api-tokens) work.
 
-## Random Tokens and Hashes
+## Random tokens and hashes
 
 `KamoCrypto` exposes the primitives the rest of the module is built on. Use them when you build your own security features.
 

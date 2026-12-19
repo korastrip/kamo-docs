@@ -98,7 +98,7 @@ kamo key:generate   # écrit une nouvelle APP_KEY dans .env
 
 Une clé définie mais trop courte lève une exception à sa première utilisation. Quand `APP_KEY` est absente :
 
-- en production, une exception est levée : chaque requête qui a besoin d’une session répond 500, et le log vous dit de lancer `kamo key:generate` ;
+- en production, une exception est levée : chaque requête qui passe par le middleware de session répond 500 (dans une application générée, toutes les requêtes sauf les fichiers de `public/`), et le log vous dit de lancer `kamo key:generate` ;
 - en développement et en test, Kamo journalise un avertissement et utilise une clé temporaire aléatoire : les sessions et les valeurs chiffrées ne survivent donc pas à un redémarrage.
 
 Les commandes qui ne servent jamais de HTTP, comme `migration:run`, fonctionnent sans clé.
