@@ -44,10 +44,11 @@ PASSWORD='p@ss#word\n'             # guillemets simples : pris littéralement
 ```
 
 - Une paire `KEY=value` par ligne. Les lignes vides et celles qui commencent par `#` sont ignorées.
-- Les valeurs sans guillemets sont nettoyées des espaces autour, et un commentaire en fin de ligne commence à une espace ou une tabulation suivie de `#`.
+- Les valeurs sans guillemets sont nettoyées des espaces autour, et un commentaire en fin de ligne commence à une espace ou une tabulation suivie de `#`. `KEY= # note` est donc une valeur vide, et non `# note`.
 - Les valeurs entre guillemets doubles comprennent `\n`, `\t`, `\r`, `\"` et `\\` ; un `#` à l’intérieur fait partie de la valeur.
 - Les valeurs entre guillemets simples sont prises telles quelles, barres obliques inverses comprises.
 - Il n’y a pas d’interpolation de variables : `${HOME}` reste le texte littéral `${HOME}`.
+- Les fins de ligne Windows (CRLF) sont acceptées, et `kamo key:generate` les conserve quand il réécrit le fichier.
 
 ### Ordre de priorité
 
@@ -84,14 +85,42 @@ Voici toutes les variables que Kamo lit lui-même. Les valeurs par défaut s’a
 | `SESSION_FILE_PATH` | `<cwd>/tmp/sessions` | Le répertoire du driver de session `file`. `<cwd>` est le répertoire depuis lequel l’application a été lancée. |
 | `SESSION_MAX_AGE` | `7200` | Durée de vie de la session en secondes depuis la dernière écriture, et `Max-Age` du cookie. |
 | `SESSION_COOKIE_SECURE` | `true` en production, sinon `false` | Indique si le cookie de session reçoit l’attribut `Secure` (envoyé en HTTPS uniquement). |
-| `HASH_ITERATIONS` | `600000` | Le coût PBKDF2 utilisé pour hacher les mots de passe. |
+| `HASH_ITERATIONS` | `600000` | Le coût PBKDF2 utilisé pour hacher les mots de passe, au plus `10000000`. |
+| `MAX_BODY_SIZE` | `10485760` (10 Mio) | La taille maximale du corps d’une requête, en octets. Voir [limites du serveur](#server-limits). |
+| `MAX_HEADER_SIZE` | `65536` (64 Kio) | La taille maximale de la ligne de requête et des en-têtes, en octets. |
+| `KEEP_ALIVE_TIMEOUT` | `5` | Secondes pendant lesquelles une connexion keep-alive inactive reste ouverte. |
+| `READ_TIMEOUT` | `30` | Secondes dont dispose un client pour envoyer une requête une fois commencée. |
 
 Quelques précisions sur le moment où elles sont lues :
 
-- `HOST` et `PORT` sont lues au démarrage du serveur. `kamo serve --host` et `--port` (ou `./blog serve --host … --port …`) ont la priorité sur elles.
+- `HOST` et `PORT` sont lues au démarrage du serveur, et les quatre limites du serveur à la création de l’application. `kamo serve --host` et `--port` (ou `./blog serve --host … --port …`) ont la priorité sur elles.
 - `LOG_LEVEL` et `HASH_ITERATIONS` sont lues une seule fois, à la première utilisation du logger ou du hacheur de mots de passe.
 - `DB_PATH` est lue à la première utilisation de la base de données, pas au démarrage : les commandes qui ne touchent jamais la base ne créent donc pas le fichier.
 - Les variables `SESSION_*` sont détaillées sur la page [sessions](/fr/docs/sessions), et `HASH_ITERATIONS` sur la page [hachage et chiffrement](/fr/docs/hashing-encryption).
+
+### Limites du serveur
+
+Le serveur se protège des clients qui envoient trop, ou trop lentement. Chaque limite a une variable et une propriété correspondante de `KamoApplication` :
+
+| Variable | Propriété | Par défaut | En cas de dépassement |
+|---|---|---|---|
+| `MAX_BODY_SIZE` | `app.maxBodySize` | `10485760` octets (10 Mio) | `413 Payload Too Large` |
+| `MAX_HEADER_SIZE` | `app.maxHeaderSize` | `65536` octets (64 Kio), ligne de requête et en-têtes | `431 Request Header Fields Too Large` |
+| `KEEP_ALIVE_TIMEOUT` | `app.keepAliveTimeout` | `5` secondes | La connexion inactive est fermée. |
+| `READ_TIMEOUT` | `app.readTimeout` | `30` secondes pour recevoir une requête une fois commencée | `408 Request Timeout` |
+
+Les variables sont lues à la création de l’application ; une valeur absente, nulle ou négative donne la valeur par défaut. Les propriétés partent de ces valeurs et sont transmises au serveur à son démarrage : définissez-les donc dans `main.m`, avant `serve` :
+
+```objc title="main.m"
+return KamoApplicationMain(argc, argv, ^(KamoApplication *app) {
+    app.maxBodySize = 50 * 1024 * 1024;   // 50 Mio pour les envois de vidéos
+    app.readTimeout = 120;
+    KamoRegisterMiddleware(app);
+    KamoRegisterRoutes(app.router);
+});
+```
+
+Le corps entier est gardé en mémoire : gardez `MAX_BODY_SIZE` en rapport avec la mémoire de votre serveur. Un reverse proxy placé devant a en général ses propres limites (`client_max_body_size` dans nginx, par exemple) : augmentez les deux.
 
 La CLI `kamo` et les commandes de l’application respectent aussi `NO_COLOR` (pas de couleurs) et `FORCE_COLOR` (des couleurs même quand la sortie n’est pas un terminal). Voir [couleurs et variables d’environnement](/fr/docs/cli#colors-and-environment-variables) pour celles-ci et pour les autres variables que lit la CLI, comme `KAMO_BUILD`.
 
@@ -110,9 +139,9 @@ Toute autre valeur (`staging`, par exemple) est acceptée, mais elle n’est ni 
 Définir `KAMO_ENV=production` modifie ces valeurs par défaut :
 
 - `APP_DEBUG` vaut `false` par défaut : les pages d’erreur ne montrent aucun détail de l’exception, et les templates sont compilés une fois puis mis en cache.
-- `APP_KEY` est obligatoire. Sans elle, chaque requête qui passe par le middleware de session répond 500 et le log explique pourquoi. Voir [clé manquante ou modifiée](#missing-and-changed-keys).
+- `APP_KEY` est obligatoire. Sans elle, le serveur refuse de démarrer. Voir [clé manquante ou modifiée](#missing-and-changed-keys).
 - `SESSION_COOKIE_SECURE` vaut `true` par défaut : le navigateur n’envoie donc le cookie de session qu’en HTTPS.
-- Les commandes destructrices de base de données (`migration:rollback`, `migration:reset` et `migration:fresh`) refusent de s’exécuter sans `--force`.
+- Les commandes destructrices de base de données (`migration:rollback`, `migration:reset` et `migration:fresh`) et `db:seed` refusent de s’exécuter sans `--force`.
 - La `WelcomePage` générée par `kamo new` référence `/css/tailwind.css` au lieu de charger Tailwind depuis son CDN.
 
 <Callout type="warning">À cause du cookie `Secure`, un build de production servi en HTTP simple (par exemple sur `http://localhost` pendant que vous l’essayez) ne peut garder personne connecté, et les formulaires échouent à la vérification CSRF. Placez-le derrière HTTPS, ou définissez `SESSION_COOKIE_SECURE=false` uniquement pour ce test en local.</Callout>
@@ -278,6 +307,12 @@ kamo key:generate --show
 
 En développement et en test, une `APP_KEY` manquante produit un avertissement dans le log et Kamo utilise une clé aléatoire qui vit aussi longtemps que le processus. Tout fonctionne, mais les sessions ne survivent pas à un redémarrage : vous êtes donc déconnecté à chaque recompilation de `kamo serve --watch`.
 
-En production, une clé manquante est une erreur. Les commandes comme `migration:run` fonctionnent toujours, car rien n’y est chiffré, et le serveur démarre. La clé est lue à la première requête : à partir de là, chaque requête qui passe par le middleware de session répond 500 et le log explique que `APP_KEY` n’est pas définie. Dans une application générée par `kamo new`, le middleware de session est global : cela concerne donc toutes les requêtes, sauf les fichiers de `public/`, que le middleware de fichiers statiques sert avant lui.
+En production, une clé manquante est une erreur. Les commandes comme `migration:run` fonctionnent toujours, car rien n’y est chiffré, mais le serveur refuse de démarrer : avant d’écouter, le middleware de session vérifie la clé, et `serve` affiche la raison puis se termine avec le statut 1.
+
+```text
+  ERROR  Cannot start the server on 0.0.0.0:3333: APP_KEY is not set. Sessions, CSRF tokens and encryption need it in production: run `kamo key:generate` and set APP_KEY in the environment.
+```
+
+La même vérification arrête une clé définie mais invalide (trop courte, ou mal encodée en base64), dans tous les environnements. Un gestionnaire de processus comme systemd signale alors tout de suite un démarrage en échec, au lieu d’un serveur qui répond 500 à chaque requête.
 
 <Callout type="warning">Gardez la même `APP_KEY` d’un déploiement à l’autre et sur tous les serveurs d’une même application. La changer invalide tous les cookies de session et tous les jetons CSRF (tout le monde est déconnecté), et tout ce que vous avez chiffré avec l’ancienne clé ne peut plus être déchiffré.</Callout>

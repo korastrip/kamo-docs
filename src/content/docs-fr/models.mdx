@@ -198,6 +198,8 @@ france.name = @"France";
 Country *found = [Country find:@"FR"];
 ```
 
+Les mises à jour, `refresh:` et `delete:` visent la ligne depuis laquelle le modèle a été chargé, ou dans laquelle il a été enregistré en dernier. Changer la clé d’un modèle chargé ne le fait pas pointer vers une autre ligne : `save:` met toujours à jour la ligne d’origine en y écrivant la nouvelle clé (et échoue avec une erreur de contrainte si cette clé est déjà prise), si bien qu’une requête qui définit `id` ne peut pas écraser l’enregistrement de quelqu’un d’autre.
+
 Les clés primaires composites ne sont pas prises en charge par les modèles. Une table qui en a une (une table pivot, par exemple) reste utilisable via le [query builder](/fr/docs/query-builder).
 
 ### Base de données
@@ -444,7 +446,7 @@ Les hooks sont des méthodes qu’un modèle appelle autour de ses écritures. S
 
 | Hook | S’exécute |
 |---|---|
-| `beforeSave` | Au début de chaque appel à `save:`, avant une insertion ou une mise à jour. |
+| `beforeSave` | Au début de chaque appel à `save:` qui a quelque chose à écrire, avant une insertion ou une mise à jour. |
 | `beforeCreate` / `afterCreate` | Autour de l’`INSERT` d’un nouveau modèle. |
 | `beforeUpdate` / `afterUpdate` | Autour de l’`UPDATE` d’un modèle modifié. |
 | `afterSave` | Après une insertion ou une mise à jour réussie. |
@@ -452,7 +454,7 @@ Les hooks sont des méthodes qu’un modèle appelle autour de ses écritures. S
 
 Pour un enregistrement, l’ordre est `beforeSave`, puis `beforeCreate` ou `beforeUpdate`, l’écriture, `afterCreate` ou `afterUpdate`, et enfin `afterSave`. Les hooks « after » ne s’exécutent que si l’écriture a réussi.
 
-`beforeSave` s’exécute même quand le modèle s’avère inchangé, et il peut modifier des propriétés : tout ce qu’il définit fait partie de l’écriture. C’est donc le bon endroit pour dériver des valeurs, comme le fait le modèle `User` généré par `kamo new`, qui hache les mots de passe en clair :
+`save:` sur un modèle enregistré sans modification n’écrit rien et n’exécute aucun hook, pas même `beforeSave`. Sinon, `beforeSave` peut modifier des propriétés, et tout ce qu’il définit fait partie de l’écriture. C’est donc le bon endroit pour dériver des valeurs de celles qui ont changé, comme le fait le modèle `User` généré par `kamo new`, qui hache les mots de passe en clair :
 
 ```objc title="app/Models/User.m"
 - (void)beforeSave {
@@ -472,7 +474,25 @@ ou pour le slug d’un post (avec une propriété et une colonne `slug`) :
 }
 ```
 
-Pour empêcher une écriture depuis un hook « before », levez une exception. Elle se propage hors de `save:` (ou de `delete:`) au lieu d’être transformée en `NSError` ; dans un handler, utilisez donc `KamoAbort` avec le statut voulu :
+Pour empêcher une écriture depuis un hook « before », levez une exception. `save:` (ou `delete:`) l’intercepte et renvoie `NO` avec une erreur `KamoDatabaseErrorException` dont le message nomme le hook et reprend la raison :
+
+```objc title="app/Models/Post.m"
+- (void)beforeSave {
+    if (self.title.length == 0) {
+        [NSException raise:NSInvalidArgumentException format:@"title is required"];
+    }
+}
+```
+
+```objc
+if (![post save:&error]) {
+    NSLog(@"%@", error.localizedDescription);   // "Post beforeSave failed: title is required"
+}
+```
+
+Un hook « before » arrête l’écriture. Un hook « after » s’exécute une fois la ligne écrite : la ligne reste donc, même si `save:` renvoie `NO`.
+
+`KamoAbort` fait exception à la règle : il n’est pas converti et termine toujours la requête avec son statut. Utilisez-le quand le hook doit répondre directement au client :
 
 ```objc title="app/Models/Post.m"
 - (void)beforeDelete {

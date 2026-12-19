@@ -121,7 +121,7 @@ A segment that starts with `:` captures that part of the path. Read it with `[ct
 }];
 ```
 
-Parameters are always `NSString`. They come from `request.path`, which is already percent-decoded, so `/tags/caf%C3%A9` gives `café`. A parameter matches exactly one segment: `:id` never contains a `/`.
+Parameters are always `NSString`, percent-decoded: `/tags/caf%C3%A9` gives `café`. A parameter matches exactly one segment. The router splits the raw path (`request.rawPath`) on `/` before decoding each segment, so an encoded slash stays inside its parameter: `/files/a%2Fb` matches `/files/:name` with `name` set to `a/b`, while `/files/a/b` does not match it at all.
 
 ### Optional parameters
 
@@ -227,7 +227,7 @@ NSString *url = [ctx urlFor:@"posts.show" params:@{@"id": post.id}];   // "/post
 How parameters are used:
 
 - Values are converted to strings (`NSNumber` works) and percent-encoded: `@{@"id": @"a b/c"}` gives `/posts/a%20b%2Fc`.
-- Parameters that are not in the pattern go to the query string, with sorted keys: `[router urlFor:@"posts.index" params:@{@"page": @2, @"q": @"kamo"}]` gives `/posts?page=2&q=kamo`.
+- Parameters that are not in the pattern go to the query string, with sorted keys: `[router urlFor:@"posts.index" params:@{@"page": @2, @"q": @"kamo"}]` gives `/posts?page=2&q=kamo`. Only `:param` and `*` segments take values: a key named like a static segment is a query parameter too, so `@{@"id": @1, @"posts": @"x"}` on `/posts/:id` gives `/posts/1?posts=x`.
 - An optional parameter that is missing (or `nil`, `NSNull`, an empty string) is left out.
 - A wildcard accepts a string (`@"guides/intro"`) or an array of segments (`@[@"guides", @"intro"]`); each segment is encoded separately.
 
@@ -411,6 +411,11 @@ NSArray<KamoRoute *> *all = router.routes;                                  // r
 BOOL notAllowed = NO;
 KamoRouteMatch *match = [router match:@"GET" path:@"/posts/7" methodNotAllowed:&notAllowed];
 match.params;       // @{@"id": @"7"}
+
+KamoRouteMatch *file = [router match:@"GET" rawPath:@"/files/a%2Fb" methodNotAllowed:NULL];   // what the application calls: the path still encoded
+file.params;        // @{@"name": @"a/b"} with a /files/:name route
 ```
+
+`match:path:` and `allowedMethodsForPath:` take a path that is already decoded, so an encoded slash is lost there. The application uses `match:rawPath:methodNotAllowed:` and `allowedMethodsForRawPath:` with `request.rawPath`.
 
 Inside a handler, `ctx.route` is the matched route. It is `nil` while global middleware runs before routing and on a 404.

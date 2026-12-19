@@ -1,0 +1,417 @@
+---
+title: Limitation de débit
+description: Limitez la fréquence à laquelle un client appelle vos routes, répondez 429 avec Retry-After et bloquez les tentatives de deviner un mot de passe.
+---
+
+import Callout from '../../components/Callout.astro';
+
+La limitation de débit (*rate limiting*) plafonne le nombre de requêtes qu’un client peut envoyer en un temps donné. Elle empêche un client d’inonder votre API, ralentit les tentatives pour deviner un mot de passe, et évite qu’un formulaire de connexion devienne un moyen bon marché d’épuiser votre CPU : chaque vérification de mot de passe coûte un hachage PBKDF2 complet (600 000 itérations par défaut).
+
+`KamoLimiter`, qui fait partie de KamoSecurity, s’inspire de `@adonisjs/limiter` d’AdonisJS. Un limiteur autorise un nombre de requêtes par fenêtre pour chaque clé, par défaut l’IP du client. Au-delà, les requêtes se terminent par `429 Too Many Requests` et un en-tête `Retry-After`. Vous pouvez appliquer un limiteur comme middleware sur des routes et des groupes, ou l’appeler depuis votre propre code, par exemple pour ne compter que les connexions échouées.
+
+## Limiter des routes
+
+### Définir un throttle
+
+Un throttle est un middleware nommé. Définissez-le dans `start/kernel.m` avec `define:block:` :
+
+```objc title="start/kernel.m"
+[app registerMiddleware:[KamoLimiter define:@"api" block:^KamoLimiter *(KamoContext *ctx) {
+    return [[KamoLimiter allowRequests:60] every:60];   // 60 requêtes par minute et par IP client
+}] named:@"throttle"];
+```
+
+`define:block:` renvoie un `KamoThrottleMiddleware`. Le block s’exécute pour chaque requête qui le traverse et renvoie le limiteur à appliquer. Le premier argument nomme les compteurs : deux définitions ne partagent jamais un compteur, même pour le même client.
+
+Un limiteur se construit avec des méthodes chaînées, qui renvoient chacune le limiteur :
+
+| Méthode | Par défaut | Rôle |
+| --- | --- | --- |
+| `+allowRequests:` | | Requêtes autorisées par fenêtre, pour chaque clé. |
+| `-every:` | `60` | Durée de la fenêtre en secondes. Doit être supérieure à 0, sinon une exception est levée. |
+| `-blockFor:` | `0` (pas de blocage) | Une fois qu’une clé dépasse la limite, la refuser pendant ce nombre de secondes. |
+| `-usingKey:` | l’IP du client | La clé sur laquelle le middleware compte. |
+| `-usingStore:` | `KamoLimiter.defaultStore` | L’endroit où vivent les compteurs. Voir [stores](#stores). |
+| `-named:` | aucun | Préfixe des clés du limiteur dans le store. Le middleware utilise son propre nom quand le limiteur n’en a pas. |
+| `-limitExceededStatus:message:` | `429`, `Too many requests` | Statut et message de l’erreur. |
+| `+noLimit` | | Un limiteur qui ne refuse jamais rien. |
+
+Les limites utilisent des fenêtres fixes. La première requête pour une clé ouvre une fenêtre de `every:` secondes, et le compte repart de zéro quand la fenêtre se termine. Les requêtes refusées pendant une fenêtre ne la prolongent pas.
+
+Un limiteur ne contient que ses réglages ; les compteurs sont dans le [store](#stores). Construire un nouveau limiteur à chaque requête, comme le fait le block ci-dessus, ne pose aucun problème.
+
+### L’appliquer aux routes et aux groupes
+
+Utilisez le throttle par son nom, comme n’importe quel [middleware nommé](/fr/docs/middleware#named-middleware) :
+
+```objc title="start/routes.m"
+[[router post:@"/register" action:@"AuthController#createAccount"] middleware:@[@"throttle"]];
+
+[[[router group:^{
+    [router get:@"/posts" action:@"ApiPostsController#index"];
+    [router post:@"/posts" action:@"ApiPostsController#store"];
+}] prefix:@"/api"] middleware:@[@"throttle"]];
+```
+
+Toutes les routes qui utilisent le même throttle partagent ses compteurs : avec la définition ci-dessus, un client dispose de 60 requêtes par minute sur l’ensemble de ces routes, pas de 60 par route. Pour donner à certaines routes leur propre budget, enregistrez une autre définition sous un autre nom. Le blog d’exemple en utilise une plus stricte pour les formulaires qui créent des sessions, des comptes et des jetons :
+
+```objc title="start/kernel.m"
+[app registerMiddleware:[KamoLimiter define:@"auth" block:^KamoLimiter *(KamoContext *ctx) {
+    return [[[KamoLimiter allowRequests:10] every:60] blockFor:5 * 60];
+}] named:@"throttle.auth"];
+```
+
+```objc title="start/routes.m"
+[[[router post:@"/login" action:@"AuthController#login"] as:@"login.store"] middleware:@[@"throttle.auth"]];
+```
+
+### Limite globale
+
+Pour appliquer une même limite à toutes les requêtes, enregistrez un throttle comme middleware global. `KamoThrottleMiddleware` accepte aussi un limiteur fixe :
+
+```objc title="start/kernel.m"
+[app use:[KamoThrottleMiddleware middlewareWithLimiter:[[KamoLimiter allowRequests:300] every:60]]];
+```
+
+Ses compteurs portent le `name` du limiteur, ou `throttle`. En middleware global, il compte toutes les requêtes, y compris celles qui ne correspondent à aucune route. Sa place dans le kernel compte : enregistré après le middleware des fichiers statiques, il ne compte pas les requêtes vers les fichiers de `public/`, auxquelles ce middleware répond sans appeler `next()`.
+
+<Callout type="tip">
+Un limiteur dans l’application protège vos routes, pas votre réseau. Face à un afflux de connexions, des limites dans le reverse proxy ou le pare-feu coûtent moins cher, car les requêtes n’atteignent jamais le processus.
+</Callout>
+
+### Les clés et l’IP du client
+
+Par défaut, le middleware compte sur `ctx.request.ip`. C’est l’adresse de la connexion, ou l’adresse tirée de `X-Forwarded-For` quand la connexion vient d’un proxy de confiance (`TRUSTED_PROXIES`, la boucle locale par défaut ; voir [IP du client](/fr/docs/requests#client-ip)). Un client qui se connecte directement ne peut pas échapper à sa limite en envoyant un faux `X-Forwarded-For`.
+
+<Callout type="warning">
+Derrière un reverse proxy absent de `TRUSTED_PROXIES`, comme dans une installation Docker laissée par défaut, toutes les requêtes semblent venir du proxy. Tous vos visiteurs partagent alors un seul compteur, et la première minute chargée bloque tout le monde. Mettez l’adresse du proxy dans `TRUSTED_PROXIES`.
+</Callout>
+
+Pour compter sur autre chose, renvoyez un limiteur avec `usingKey:`. Le blog d’exemple limite son API par utilisateur quand un jeton Bearer en identifie un, et par IP sinon :
+
+```objc title="start/kernel.m"
+[app registerMiddleware:[KamoLimiter define:@"api" block:^KamoLimiter *(KamoContext *ctx) {
+    KamoLimiter *limiter = [[KamoLimiter allowRequests:60] every:60];
+    id<KamoAuthenticatable> user = ctx.auth.user;
+    return user ? [limiter usingKey:[NSString stringWithFormat:@"user_%@", user.identifier]] : limiter;
+}] named:@"throttle"];
+```
+
+`ctx.auth.user` est renseigné par le `KamoAuthMiddleware` global, qui doit donc être enregistré avant que le throttle s’exécute ; les middlewares globaux passent toujours avant les middlewares nommés. Les clés de plus de 128 caractères sont stockées sous forme de leur empreinte SHA-256 : une clé construite à partir d’une saisie du client, comme un email, ne peut pas faire grossir le store sans limite.
+
+### Bloquer plus longtemps
+
+Sans `blockFor:`, un client qui dépasse la limite est refusé jusqu’à la fin de la fenêtre, puis retrouve un budget complet. `blockFor:` le tient à l’écart plus longtemps une fois la limite franchie :
+
+```objc
+[[[KamoLimiter allowRequests:10] every:60] blockFor:5 * 60];   // 10 par minute ; au-delà, 5 minutes de pause
+```
+
+Le blocage commence quand la clé dépasse la limite. Les requêtes envoyées pendant le blocage sont refusées et ne le prolongent pas.
+
+### Limites dynamiques
+
+Le block s’exécute pour chaque requête : il peut donc choisir la limite d’après la requête, en renvoyant des limiteurs différents, ou `nil` (ou `[KamoLimiter noLimit]`) pour laisser passer la requête sans limite :
+
+```objc title="start/kernel.m"
+[app registerMiddleware:[KamoLimiter define:@"api" block:^KamoLimiter *(KamoContext *ctx) {
+    User *user = (User *)ctx.auth.user;
+    if (user.isAdmin) return nil;                                       // pas de limite, pas d’en-têtes
+    if (user) {
+        NSString *key = [NSString stringWithFormat:@"user_%@", user.identifier];
+        return [[[KamoLimiter allowRequests:600] every:60] usingKey:key];
+    }
+    return [[KamoLimiter allowRequests:60] every:60];                   // invités, par IP
+}] named:@"throttle"];
+```
+
+## Quand la limite est atteinte
+
+### En-têtes de limitation
+
+Tant qu’un client reste sous la limite, chaque réponse passée par le throttle lui indique où il en est :
+
+```text
+X-RateLimit-Limit: 60
+X-RateLimit-Remaining: 59
+```
+
+Les routes sans throttle, et les requêtes que le block laisse passer sans limite, ne reçoivent aucun de ces en-têtes.
+
+### La réponse 429
+
+Dès qu’une clé dépasse sa limite, le middleware lève une `KamoThrottleException` avant que votre handler s’exécute. C’est une [`KamoHTTPException`](/fr/docs/errors#exceptions-with-a-payload), rendue comme n’importe quelle autre erreur : du JSON pour les clients d’API, la page d’erreur HTML pour les navigateurs. Elle porte ces en-têtes :
+
+```text
+HTTP/1.1 429 Too Many Requests
+Retry-After: 45
+X-RateLimit-Limit: 60
+X-RateLimit-Remaining: 0
+```
+
+```json
+{"error": {"status": 429, "message": "Too many requests", "retryAfter": 45}}
+```
+
+`Retry-After` et `retryAfter` donnent les secondes restantes avant la fin de la fenêtre ou du blocage, au moins 1.
+
+### Personnaliser la réponse
+
+Chaque limiteur peut changer le statut et le message :
+
+```objc
+[[[KamoLimiter allowRequests:5] every:3600] limitExceededStatus:429 message:@"You can export 5 files an hour"];
+```
+
+Pour une page à vous, traitez l’exception dans [`app.errorHandler`](/fr/docs/errors#customizing-error-responses). Sa propriété `response` contient les chiffres, et les en-têtes sont déjà posés quand le handler s’exécute :
+
+```objc title="main.m"
+app.errorHandler = ^BOOL(KamoContext *ctx, NSInteger status, id exception) {
+    if (![exception isKindOfClass:[KamoThrottleException class]] || ctx.request.wantsJSON) return NO;
+    KamoLimiterResponse *limit = [(KamoThrottleException *)exception response];
+    [ctx.response html:[ctx view:@"errors/too_many_requests" with:@{@"seconds": @(limit.availableIn)}]];
+    return YES;
+};
+```
+
+## Utiliser un limiteur directement
+
+Le middleware compte chaque requête. Pour compter autre chose (connexions échouées, exports, messages envoyés), appelez un limiteur depuis votre code. Les clés sont utilisées telles quelles, préfixées par le nom du limiteur quand il en a un : nommez avec `named:` chaque limiteur que vous utilisez à la main, pour que deux limiteurs qui comptent la même clé gardent des compteurs séparés.
+
+```objc
+static KamoLimiter *ExportLimiter(void) {
+    static KamoLimiter *limiter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        limiter = [[[KamoLimiter allowRequests:5] every:3600] named:@"exports"];
+    });
+    return limiter;
+}
+```
+
+Configurez un limiteur avant de le partager entre threads, comme le fait cette fonction ; ensuite, n’importe quelle requête peut l’utiliser.
+
+### Réponses du limiteur
+
+La plupart des méthodes renvoient un `KamoLimiterResponse`, l’état de la clé après l’appel :
+
+| Propriété | Signification |
+| --- | --- |
+| `limit` | Requêtes autorisées par fenêtre. |
+| `consumed` | Requêtes comptées dans la fenêtre en cours. Peut dépasser `limit`. |
+| `remaining` | `limit - consumed`, jamais en dessous de 0. |
+| `availableIn` | Secondes entières avant la fin de la fenêtre, ou du blocage, et la remise à zéro du compte. |
+| `exceeded` | `YES` quand `consumed > limit` : la requête qui a produit cette réponse dépasse la limite. |
+
+### Consommer des requêtes
+
+`consume:` compte une requête et lève une `KamoThrottleException` quand elle fait dépasser la limite, ce qui termine la requête par une 429 comme le fait le middleware :
+
+```objc
+NSString *key = [NSString stringWithFormat:@"user_%@", ctx.auth.user.identifier];
+[ExportLimiter() consume:key];   // 429 une fois que l’utilisateur a exporté 5 fichiers cette heure-ci
+```
+
+`increment:` compte de la même façon mais ne lève jamais d’exception : c’est vous qui décidez quoi faire.
+
+```objc
+KamoLimiterResponse *state = [ExportLimiter() increment:key];
+if (state.exceeded) {
+    [ctx.session flash:@"error" value:@"Export limit reached, try again later."];
+    ...
+}
+```
+
+Les deux ont une variante `amount:` pour un travail qui coûte plus d’une requête (`[limiter consume:key amount:items.count]`). `decrement:` et `decrement:amount:` rendent des requêtes, jamais en dessous de 0, par exemple quand le travail a échoué de votre côté.
+
+### Exécuter du code avec attempt
+
+`attempt:block:` compte une requête et exécute le block sauf si la limite est dépassée. Il renvoie le résultat du block, ou `nil` quand la limite était atteinte :
+
+```objc
+id sent = [limiter attempt:key block:^id {
+    return [self sendVerificationCodeTo:user];
+}];
+if (!sent) KamoAbort(429, @"Please wait before asking for another code");
+```
+
+L’appel compte, que le block réussisse ou non. Un block qui renvoie `nil` ressemble à un refus ; utilisez `increment:` et `exceeded` quand vous devez distinguer les deux.
+
+### Compter les échecs avec penalize
+
+`penalize:exception:block:` ne compte que les échecs, ce dont un formulaire de connexion a besoin :
+
+- quand la clé n’a plus de requête disponible, il renseigne `*exception` et renvoie `nil` sans exécuter le block ;
+- sinon il exécute le block, et un résultat `nil` compte comme un échec (une exception levée par le block compte aussi, et elle est relancée) ;
+- l’échec qui utilise la dernière requête déclenche la période `blockFor:` ;
+- un succès ne remet pas le compte à zéro : appelez `deleteKey:` pour cela.
+
+```objc
+KamoThrottleException *tooMany = nil;
+id user = [limiter penalize:key exception:&tooMany block:^id {
+    return [ctx.auth attemptWithUID:email password:password];   // nil compte comme un échec
+}];
+```
+
+`tooMany.response.availableIn` indique combien de temps la clé reste bloquée. Voir [protéger les connexions](#protecting-logins) pour le contrôleur complet.
+
+### Gérer les clés
+
+| Méthode | |
+| --- | --- |
+| `block:duration:` | Refuse la clé pendant `duration` secondes. |
+| `responseForKey:` | L’état de la clé, ou `nil` quand elle n’a pas de compteur actif. Ne compte rien. |
+| `setKey:consumed:` | Fixe le compte ; une nouvelle fenêtre commence. |
+| `deleteKey:` | Oublie la clé : une connexion réussie efface ses échecs. |
+
+## Protéger les connexions
+
+Deviner des mots de passe est le cas d’école de la limitation de débit. Le blog d’exemple combine deux limites :
+
+- le middleware `throttle.auth` sur `POST /login`, `POST /register` et `POST /api/tokens` : 10 requêtes par minute et par IP, puis 5 minutes de pause, quel que soit l’email ;
+- un limiteur sur les connexions échouées, dont la clé combine l’IP et l’email : 5 échecs par minute, puis 20 minutes de pause. Avec les deux dans la clé, quelqu’un qui essaie des mots de passe ne peut pas bloquer le propriétaire du compte depuis une autre adresse.
+
+Le limiteur a son propre petit fichier :
+
+```objc title="app/Middleware/Limiters.m"
+#import "Limiters.h"
+
+KamoLimiter *LoginLimiter(void) {
+    static KamoLimiter *limiter;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        limiter = [[[[KamoLimiter allowRequests:5] every:60] blockFor:20 * 60] named:@"login"];
+    });
+    return limiter;
+}
+
+NSString *LoginLimiterKey(KamoContext *ctx, NSString *email) {
+    return [NSString stringWithFormat:@"%@_%@", ctx.request.ip ?: @"unknown", email.lowercaseString];
+}
+```
+
+L’action de connexion fait passer la vérification du mot de passe par `penalize:exception:block:`, indique combien de temps attendre une fois la clé bloquée, et efface les échecs après un succès :
+
+```objc title="app/Controllers/AuthController.m"
+- (id)login:(KamoContext *)ctx {
+    NSDictionary *data = [ctx validate:[LoginValidator schema]];
+    NSString *key = LoginLimiterKey(ctx, data[@"email"]);
+    KamoThrottleException *tooMany = nil;
+    id user = [LoginLimiter() penalize:key exception:&tooMany block:^id {
+        return [ctx.auth attemptWithUID:data[@"email"] password:data[@"password"]];
+    }];
+    if (!user) {
+        NSString *message = @"Wrong email or password.";
+        if (tooMany) {
+            NSUInteger minutes = (tooMany.response.availableIn + 59) / 60;
+            message = [NSString stringWithFormat:@"Too many failed attempts. Try again in %lu minute%@.",
+                       (unsigned long)minutes, minutes == 1 ? @"" : @"s"];
+        }
+        [ctx.session flash:@"error" value:message];
+        [ctx.session flashOnly:@[@"email"]];
+        [ctx redirectToRoute:@"login" params:nil];
+        return nil;
+    }
+    [LoginLimiter() deleteKey:key];
+    [ctx.response redirect:[ctx.auth pullIntendedURL:@"/"]];
+    return nil;
+}
+```
+
+Tant que la clé est bloquée, le block ne s’exécute pas : un mot de passe correct est donc refusé lui aussi, et ne coûte aucun hachage. Un endpoint d’API peut plutôt lever l’exception, qui répond 429 avec `Retry-After` :
+
+```objc title="app/Controllers/ApiTokensController.m"
+NSString *key = LoginLimiterKey(ctx, data[@"email"]);
+KamoThrottleException *tooMany = nil;
+id<KamoAuthenticatable> user = [LoginLimiter() penalize:key exception:&tooMany block:^id {
+    return [ctx.auth verifyCredentialsWithUID:data[@"email"] password:data[@"password"]];
+}];
+if (tooMany) @throw tooMany;
+if (!user) KamoAbort(401, @"Wrong email or password");
+[LoginLimiter() deleteKey:key];
+```
+
+## Stores
+
+### Le store en mémoire
+
+Par défaut, les compteurs vivent dans `KamoMemoryLimiterStore.sharedStore`, à l’intérieur du processus de l’application. Ils sont perdus au redémarrage et ne sont pas partagés entre processus, ce qui convient à une application Kamo déployée en un seul processus. Le store est thread-safe et sa mémoire est bornée :
+
+- il contient au plus `maxKeys` clés, 100 000 par défaut (quelques mégaoctets) ;
+- les clés expirées sont balayées toutes les minutes, et chaque fois que le store est plein ;
+- s’il reste plein de clés actives, un dixième d’entre elles est évincé, en commençant par celles qui expirent le plus tôt. Les clés bloquées expirent en dernier : elles restent.
+
+Pour changer cette borne, remplacez le store par défaut au démarrage, avant que le serveur démarre :
+
+```objc title="main.m"
+KamoLimiter.defaultStore = [[KamoMemoryLimiterStore alloc] initWithMaxKeys:500000];
+```
+
+Un limiteur précis peut utiliser un autre store avec `usingStore:`. `count` indique combien de clés contient un store en mémoire, et `purgeExpiredKeys` le balaie immédiatement.
+
+### Plusieurs processus
+
+Quand plusieurs processus servent la même application, derrière un même répartiteur de charge par exemple, chaque store en mémoire compte de son côté et un client obtient la limite une fois par processus. Partagez les compteurs en adoptant le protocole `KamoLimiterStore` au-dessus d’une base de données que tous les processus atteignent. Kamo n’a pas de store SQL intégré, puisque KamoSecurity ne dépend pas de KamoORM, mais le protocole est court. Une table avec les colonnes `key`, `consumed` et `expires_at` suffit, avec chaque méthode dans une transaction :
+
+```objc
+@interface DatabaseLimiterStore : NSObject <KamoLimiterStore>
+@end
+
+@implementation DatabaseLimiterStore
+
+- (KamoLimiterRecord *)incrementKey:(NSString *)key amount:(NSInteger)amount limit:(NSUInteger)limit
+                           duration:(NSTimeInterval)duration blockDuration:(NSTimeInterval)blockDuration {
+    // Une clé absente ou expirée commence une nouvelle fenêtre de `duration` secondes.
+    // Ajouter `amount` (négatif pour rendre des requêtes ; jamais en dessous de 0).
+    // Si le compte passe de `limit` ou moins à plus de `limit` et que blockDuration > 0,
+    // repousser l’expiration à maintenant + blockDuration, si c’est plus tard.
+    // Renvoyer le compte et les secondes restantes.
+    return [[KamoLimiterRecord alloc] initWithConsumed:1 expiresIn:duration];
+}
+
+- (KamoLimiterRecord *)recordForKey:(NSString *)key {
+    // L’enregistrement actif, ou nil quand la clé est absente ou expirée.
+    return nil;
+}
+
+- (void)setKey:(NSString *)key consumed:(NSUInteger)consumed duration:(NSTimeInterval)duration {
+    // Remplacer le compte ; la clé expire dans `duration` secondes.
+}
+
+- (void)deleteKey:(NSString *)key {
+}
+
+- (void)clear {
+    // Supprimer toutes les clés.
+}
+
+@end
+```
+
+```objc title="main.m"
+KamoLimiter.defaultStore = [DatabaseLimiterStore new];
+```
+
+Un même store sert toutes les requêtes à la fois : il doit être thread-safe et rendre chaque méthode atomique. Les clés arrivent déjà préfixées par le nom du limiteur (`login:203.0.113.7_ada@example.com`).
+
+### Dans les tests
+
+Le store partagé garde ses compteurs d’un test à l’autre dans un même processus. Videz-le avant un test qui envoie des requêtes à travers un throttle, ou donnez aux limiteurs testés leur propre store :
+
+```objc
+[[KamoLimiter defaultStore] clear];
+```
+
+Pour tester les fenêtres et les blocages sans attendre, sous-classez `KamoMemoryLimiterStore` et redéfinissez `currentTime`, l’horloge monotone qu’il utilise pour l’expiration :
+
+```objc
+@interface TestClockStore : KamoMemoryLimiterStore
+@property (nonatomic) NSTimeInterval now;
+@end
+
+@implementation TestClockStore
+- (NSTimeInterval)currentTime { return _now; }
+@end
+```
+
+Avancez `now` entre deux requêtes pour terminer une fenêtre ou un blocage.

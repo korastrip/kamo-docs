@@ -162,7 +162,7 @@ Les trois routes générées illustrent les trois types de handlers habituels : 
 
 ### kernel.m
 
-`start/kernel.m` définit `KamoRegisterMiddleware`. Celui qui est généré enregistre, dans cet ordre : le logger de requêtes, les fichiers statiques de `public/`, la surcharge de méthode pour les formulaires HTML, les en-têtes de sécurité, les sessions, la protection CSRF et l’authentification, ainsi que les middlewares nommés `auth` et `guest` que vous pouvez attacher aux routes. L’ordre compte ; la page [Middlewares](/fr/docs/middleware) explique pourquoi.
+`start/kernel.m` définit `KamoRegisterMiddleware`. Celui qui est généré enregistre, dans cet ordre : le logger de requêtes, les en-têtes de sécurité, les fichiers statiques de `public/`, la surcharge de méthode pour les formulaires HTML, les sessions, la protection CSRF et l’authentification, ainsi que les middlewares nommés `auth` et `guest` que vous pouvez attacher aux routes. L’ordre compte ; la page [Middlewares](/fr/docs/middleware) explique pourquoi.
 
 ## Le dossier app
 

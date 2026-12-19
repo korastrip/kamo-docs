@@ -438,7 +438,7 @@ These commands are provided by the ORM: `kamo` builds your application and [forw
 | `kamo migration:status` | List every migration with its batch: ran, pending or missing. |
 | `kamo migration:reset [--force]` | Roll back every batch. |
 | `kamo migration:fresh [--seed] [--force]` | Drop every table, then run all migrations; with `--seed`, run the seeders too. |
-| `kamo db:seed [<SeederClass>...]` | Run every seeder (sorted by class name), or only the classes given. |
+| `kamo db:seed [<SeederClass>...] [--force]` | Run every seeder (sorted by class name), or only the classes given. |
 
 They print a heading, then one row per migration or seeder with its duration:
 
@@ -474,7 +474,7 @@ kamo db:seed DemoSeeder
 DB_PATH=/tmp/blog-test.sqlite3 kamo migration:fresh --seed
 ```
 
-<Callout type="warning">With `KAMO_ENV=production`, the destructive commands (`migration:rollback`, `migration:reset` and `migration:fresh`) refuse to run unless you pass `--force`. `migration:run` and `db:seed` don't need it.</Callout>
+<Callout type="warning">With `KAMO_ENV=production`, the destructive commands (`migration:rollback`, `migration:reset` and `migration:fresh`) and `db:seed` refuse to run unless you pass `--force`. `migration:run` and `migration:status` don't need it.</Callout>
 
 ## Generators
 
@@ -513,14 +513,21 @@ Files are written under the project root, wherever you run the command from. Sin
 
 ### Reserved names
 
-A generator refuses a name when the class (or, for `make:component`, the function) it would create already exists once `<Kamo/Kamo.h>` is imported: such a class would not compile, or would clash with the other one at runtime. That covers types from the macOS system headers (`Comment`, `Handle`, `Point`, `Rect`, `Size`, `Style`...), Objective-C runtime names (`Class`, `Protocol`, `Object`, `Method`, `Ivar`), KamoHTML's tag functions (`Article`, `Video`, `Text`...), classes the runtime already has, and names that start with `Kamo` followed by a capital letter. The command exits with status 2 and writes nothing:
+A generator refuses a name when the class (or, for `make:component`, the function) it would create already exists once `<Kamo/Kamo.h>` is imported: such a class would not compile, or would clash with the other one at runtime. That covers types from the macOS system headers (`Comment`, `Handle`, `Point`, `Rect`, `Size`, `Style`...), Objective-C runtime names (`Class`, `Protocol`, `Object`, `Method`, `Ivar`), classes the runtime already has, and names that start with `Kamo` or `NS` followed by a capital letter. The command exits with status 2 and writes nothing:
 
 ```text
   ERROR  Comment is already used by Foundation, the system headers or Kamo: a class with this name would not compile or would clash at runtime.
          Pick another name, e.g. AppComment, or a more specific one (PostComment rather than Comment).
 ```
 
-The check applies to the final name, suffix included: `kamo make:controller comment` is fine (`CommentsController`), while `kamo make:middleware kamo_auth` is refused (`KamoAuthMiddleware`).
+KamoHTML's functions are refused too, with their own message: every tag (`Article`, `Video`, `P`, `A`, `H1`...) and helper (`Text`, `Data`, `Attr`, `Tw`...). A component with such a name would not compile, and a model would compile with only a warning but silently lose its `KamoModel` superclass:
+
+```text
+  ERROR  Data is already a KamoHTML function: a class with this name would not compile or, as a class, would silently lose its superclass.
+         Pick another name, e.g. AppData, or a more specific one (PostComment rather than Comment).
+```
+
+The check applies to the final name, suffix included: `kamo make:controller comment` is fine (`CommentsController`), while `kamo make:middleware kamo_auth` is refused (`KamoAuthMiddleware`). The `Kamo` and `NS` prefixes are also checked on the name as you typed it, since normalizing it would hide them: `NSThing` would otherwise become `NsThing`.
 
 ### make:controller
 
@@ -539,6 +546,8 @@ kamo make:model <name> [--migration] [--controller] [--resource] [--seed] [--all
 ```
 
 Creates `app/Models/<Name>.h` and `.m`. The name is singularized (`posts` gives `Post`), and the generated `+tableName` returns the plural in snake case (`BlogPost` uses `blog_posts`). The model starts with `id`, `createdAt` and `updatedAt` properties.
+
+The inflection knows the usual English cases: `categories` gives `Category` but `movies` gives `Movie`, `caches` gives `Cache`, `statuses` gives `Status` (table `statuses`), `menus` gives `Menu`, and `analysis` keeps its name (table `analyses`). Uncountable words stay as typed: `news`, `feedback`, `media` and `data` give `News`, `Feedback`, `Media` and `Data` (which is then refused, being a [reserved name](#reserved-names)).
 
 Options generate the files that usually go with a model, in one command:
 
@@ -640,10 +649,10 @@ kamo make:component <name> [--force]
 
 Creates a [KamoHTML](/docs/kamo-html) component in `app/Views/<Name>.h` and `.m`: `user_card` gives the function `KamoNode *UserCard(NSString *title, NSString *classes, KamoChildren body)`.
 
-Names that would clash with KamoHTML's tag functions, such as `Button` or `Header`, are refused with their own message, because the two functions could not coexist ([reserved names](#reserved-names) are refused too):
+Names that would clash with KamoHTML's functions, such as `Button`, `Header` or `P`, are refused with their own message, because the two functions could not coexist (see [reserved names](#reserved-names)):
 
 ```text
-  ERROR  'Button' is already a KamoHTML tag function. Pick a more specific name, e.g. PrimaryButton or AppButton.
+  ERROR  'Button' is already a KamoHTML function. Pick a more specific name, e.g. PrimaryButton or AppButton.
 ```
 
 ## Forwarded commands
@@ -685,7 +694,7 @@ Help:
   Global options (-q, -v, --no-ansi...) go before the command name: kamo -q migration:run.
 ```
 
-The usage lines of the other forwarded commands are `kamo routes [-v|--verbose] [--json]`, `kamo migration:rollback [--force]`, `kamo migration:reset [--force]`, `kamo migration:run`, `kamo migration:status` and `kamo db:seed [<SeederClass>...]`.
+The usage lines of the other forwarded commands are `kamo routes [-v|--verbose] [--json]`, `kamo migration:rollback [--force]`, `kamo migration:reset [--force]`, `kamo migration:run`, `kamo migration:status` and `kamo db:seed [<SeederClass>...] [--force]`.
 
 ### Release builds
 
@@ -713,10 +722,10 @@ KAMO_BUILD=release kamo migration:run
 ./build/release/blog help
 ```
 
-`help` (or `--help`) on the binary lists its own commands, including the ones you registered. `--help` after a command prints that command's description and usage, without running it:
+`help` (or `--help`) on the binary lists its own commands, including the ones you registered. `help <command>`, or `--help` after a command, prints that command's description and usage, without running it. The usage line starts with the program as you started it:
 
 ```sh title="Terminal"
-./build/release/blog routes --help
+./build/release/blog help routes
 ```
 
 ```text
@@ -724,8 +733,10 @@ Description:
   List the registered routes (-v: with their middleware)
 
 Usage:
-  ./blog routes [-v|--verbose] [--json]
+  ./build/release/blog routes [-v|--verbose] [--json]
 ```
+
+The database commands show their real arguments (`migration:fresh [--seed] [--force]`, `db:seed [<SeederClass>...] [--force]`, nothing after `migration:run`). `help` with a name that is not a command fails with status 2, like an unknown command.
 
 Run the binary from the project root, so it finds `.env` and the database.
 
@@ -834,7 +845,27 @@ Help:
   Global options (-q, -v, --no-ansi...) go before the command name: kamo -q migration:run.
 ```
 
-Since `-h` and `--help` show this page, through `kamo` or with the binary directly, your handler never receives them unless they come after a `--`. In that case the handler receives the `--` too: `kamo posts:prune-drafts 60 -- --help` passes `60`, `--` and `--help`.
+Through `kamo`, the usage line of a registered command is always `[arguments...]`. The binary's own help can show the real one: register the command with `registerCommand:summary:usage:handler:` and pass the arguments it takes (`@""` for none, `nil` for the default `[arguments...]`):
+
+```objc
+[app registerCommand:@"posts:prune-drafts"
+             summary:@"Delete drafts older than N days (default 30)"
+               usage:@"[<days>] [--force]"
+             handler:^int(KamoApplication *app, NSArray<NSString *> *arguments) {
+    // ...
+}];
+```
+
+```text
+$ ./build/debug/blog help posts:prune-drafts
+Description:
+  Delete drafts older than N days (default 30)
+
+Usage:
+  ./build/debug/blog posts:prune-drafts [<days>] [--force]
+```
+
+Since `-h` and `--help` show the help page, through `kamo` or with the binary directly, your handler never receives them unless they come after a `--`. In that case the handler receives the `--` too: `kamo posts:prune-drafts 60 -- --help` passes `60`, `--` and `--help`.
 
 ### Command names
 

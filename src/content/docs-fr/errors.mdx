@@ -37,7 +37,16 @@ Passez `nil` comme message pour utiliser la phrase de statut standard (`Forbidde
 {"error": {"status": 409, "message": "This email is already registered", "code": "E_EMAIL_TAKEN"}}
 ```
 
-`statusCode` et `payload` sont lisibles sur l’exception, et son nom est `KamoHTTPExceptionName`. Un statut en dehors de 100-599 est traité comme un 500.
+Pour envoyer des en-têtes avec l’erreur, comme `Retry-After` ou `WWW-Authenticate`, passez-les dans `headers:`. Ils sont posés sur la réponse d’erreur, que Kamo la produise ou que votre [handler d’erreurs](#customizing-error-responses) s’en charge :
+
+```objc
+@throw [KamoHTTPException exceptionWithStatus:503
+                                      message:@"Down for maintenance"
+                                      payload:nil
+                                      headers:@{@"Retry-After": @"120"}];
+```
+
+`statusCode`, `payload` et `headers` sont lisibles sur l’exception, et son nom est `KamoHTTPExceptionName`. Un statut en dehors de 100-599 est traité comme un 500.
 
 <Callout type="note">Lever des exceptions à travers votre code ne pose pas de problème : Kamo et les applications qu’il génère sont compilés avec `-fobjc-arc-exceptions`, ARC libère donc correctement les objets pendant la remontée de l’exception.</Callout>
 
@@ -49,6 +58,8 @@ Toute autre exception (une `NSRangeException` levée par un tableau, une asserti
 2026-12-18T20:30:00Z ERROR GET /posts/7 -> 500 NSRangeException: *** -[__NSArrayI objectAtIndex:]: index 3 beyond bounds [0 .. 2]
 ```
 
+Le chemin de cette ligne est le chemin brut, tel que le client l’a envoyé, avec les caractères de contrôle écrits `\xNN` : une requête ne peut pas forger ni casser des lignes de log avec un saut de ligne encodé.
+
 Le processus continue de tourner : une requête en échec ne fait jamais tomber le serveur.
 
 ## Rendu des erreurs
@@ -58,7 +69,7 @@ Les exceptions sont interceptées dans le pipeline de middlewares, au niveau où
 Kamo choisit ensuite comment produire la réponse, dans cet ordre :
 
 1. Si l’exception adopte `KamoSelfRenderingException`, elle produit elle-même la réponse et rien d’autre n’y touche.
-2. Sinon, le statut vient d’une `KamoHTTPException`, ou vaut 500 pour tout le reste.
+2. Sinon, le statut vient d’une `KamoHTTPException`, avec ses `headers`, ou vaut 500 pour tout le reste.
 3. `app.errorHandler`, si vous en avez défini un, a l’occasion d’écrire la réponse.
 4. S’il ne l’a pas fait, la réponse d’erreur JSON ou HTML par défaut est écrite.
 
@@ -95,7 +106,7 @@ Les messages des erreurs 4xx sont toujours affichés : rédigez-les pour vos uti
 
 ## Personnaliser les réponses d’erreur
 
-Définissez `app.errorHandler` au démarrage pour produire vous-même les réponses d’erreur. Il reçoit le contexte, le code de statut final et l’exception, et renvoie `YES` s’il a écrit la réponse, ou `NO` pour laisser Kamo écrire celle par défaut. Au moment où il s’exécute, le statut est déjà défini et le corps a été effacé.
+Définissez `app.errorHandler` au démarrage pour produire vous-même les réponses d’erreur. Il reçoit le contexte, le code de statut final et l’exception, et renvoie `YES` s’il a écrit la réponse, ou `NO` pour laisser Kamo écrire celle par défaut. Au moment où il s’exécute, le statut et les `headers` de l’exception sont déjà définis et le corps a été effacé.
 
 Un usage typique : des pages d’erreur HTML aux couleurs de votre site, en gardant le JSON par défaut pour les clients d’API.
 
@@ -113,12 +124,18 @@ app.errorHandler = ^BOOL(KamoContext *ctx, NSInteger status, id exception) {
 
 Gardez le handler simple : s’il lève une exception (un template manquant, par exemple), Kamo abandonne et répond un `500 Internal Server Error` en texte brut. Le handler s’exécute aussi pour les erreurs survenues avant le routage, comme les 404 ; `ctx.route` vaut alors `nil` et les middlewares de route ne se sont pas exécutés. Les valeurs que les middlewares globaux ont placées dans `ctx.locals`, comme le jeton CSRF ou l’utilisateur courant, sont disponibles dans la vue.
 
-Le handler est aussi l’endroit où journaliser les erreurs que Kamo ne journalise pas lui-même. Les exceptions imprévues sont journalisées, mais pas les `KamoHTTPException`, y compris la 500 levée quand une [vue n’arrive pas à se rendre](/fr/docs/views#errors) :
+Kamo journalise lui-même toutes les erreurs serveur : les exceptions imprévues, et les `KamoHTTPException` de statut 5xx, comme `KamoAbort(503, ...)` ou la 500 levée quand une [vue n’arrive pas à se rendre](/fr/docs/views#errors). Elles sont journalisées au niveau error avec leur message :
+
+```text
+2026-12-18T20:30:00Z ERROR GET /posts/7 -> 500 Cannot render view "posts/show": posts/show.kamo:12: ...
+```
+
+Les erreurs 4xx ne sont pas journalisées. Le handler est l’endroit où journaliser celles qui vous intéressent. Échappez les valeurs qui viennent de la requête avec `KamoLogEscape` (voir [écrire des messages de log](#writing-log-messages)) :
 
 ```objc
 app.errorHandler = ^BOOL(KamoContext *ctx, NSInteger status, id exception) {
-    if (status >= 500 && [exception isKindOfClass:[KamoHTTPException class]]) {
-        KamoLogError(@"%@ %@ -> %ld %@", ctx.request.method, ctx.request.path, (long)status, [exception reason]);
+    if (status == 403) {
+        KamoLogWarn(@"%@ %@ -> 403 from %@", ctx.request.method, KamoLogEscape(ctx.request.rawPath), ctx.request.ip);
     }
     return NO;
 };
@@ -130,7 +147,7 @@ Ne définissez le handler d’erreurs qu’au démarrage : comme le routeur, il 
 
 Pour une erreur qui exige une réponse particulière, comme une redirection, un en-tête précis ou une page dédiée, créez une classe d’exception qui adopte `KamoSelfRenderingException`. Quand elle est levée, Kamo appelle sa méthode `renderInContext:` et ne fait rien d’autre : pas de changement de statut, pas d’effacement du corps, pas d’`errorHandler`.
 
-C’est ainsi que la [validation](/fr/docs/validation) répond 422 aux clients d’API et renvoie les navigateurs vers le formulaire. Voici une exception pour une limite de débit atteinte :
+C’est ainsi que la [validation](/fr/docs/validation) répond 422 aux clients d’API et renvoie les navigateurs vers le formulaire. Voici une exception pour une limite de débit atteinte (Kamo a son propre [limiteur de débit](/fr/docs/rate-limiting) ; cet exemple ne montre que le mécanisme, et un statut accompagné d’un en-tête ne demande rien de plus que l’argument `headers:` vu plus haut) :
 
 ```objc
 @interface RateLimitExceeded : NSException <KamoSelfRenderingException>
@@ -188,7 +205,7 @@ Une exception levée dans le block de démarrage est interceptée et affichée s
 error: NSInvalidArgumentException: Route /files/*/raw: the * wildcard must be the last segment
 ```
 
-C’est surtout important sous Linux : avec GNUstep, une exception non interceptée interrompt le processus en silence, sans aucun message. La même protection s’applique aux commandes lancées avec `./app <command>` : une exception qu’elles lèvent affiche une ligne `error:` et termine avec le code 1. Quand le serveur ne peut pas démarrer, par exemple parce que le port est déjà utilisé, l’application affiche `Cannot start the server on 0.0.0.0:3333: ...` et termine avec le code 1.
+C’est surtout important sous Linux : avec GNUstep, une exception non interceptée interrompt le processus en silence, sans aucun message. La même protection s’applique aux commandes lancées avec `./app <command>` : une exception qu’elles lèvent affiche une ligne `error:` et termine avec le code 1. Quand le serveur ne peut pas démarrer, par exemple parce que le port est déjà utilisé ou parce que `APP_KEY` manque en production, l’application affiche `Cannot start the server on 0.0.0.0:3333: ...` et termine avec le code 1.
 
 ## Logs
 
@@ -214,6 +231,12 @@ KamoLogError(@"Payment failed for order %@: %@", order.id, error.localizedDescri
 ```
 
 Le logger est thread-safe, et les messages sous le niveau courant sont écartés avant même que la chaîne soit formatée.
+
+Les valeurs qui viennent d’une requête (un chemin, un en-tête, un champ de formulaire) peuvent contenir des sauts de ligne ou des séquences d’échappement du terminal. Passez-les par `KamoLogEscape`, qui écrit les caractères de contrôle sous la forme `\xNN`, pour qu’elles ne puissent ni forger ni casser des lignes de log :
+
+```objc
+KamoLogInfo(@"Webhook from %@", KamoLogEscape([ctx.request header:@"user-agent"]));
+```
 
 ### Niveaux de log
 

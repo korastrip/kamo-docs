@@ -62,7 +62,7 @@ Every connection is opened with settings suited to a web server:
 | `PRAGMA foreign_keys = ON` | SQLite ignores foreign keys unless asked. Kamo always enforces them, so `onDelete:@"cascade"` in a [migration](/docs/migrations#foreign-keys) really cascades. |
 | Busy timeout of 5 seconds | Another process (for example `kamo migration:run` while the server is running) holding the write lock makes queries wait instead of failing immediately. |
 
-In-memory databases skip the WAL settings, which do not apply to them.
+In-memory databases skip the WAL settings, which do not apply to them. The read connections described under [concurrency](#concurrency-and-thread-safety) also run `PRAGMA query_only = ON`, so they can never write.
 
 <Callout type="tip">When you back up a live database, copy the `-wal` file along with the main file, or use `sqlite3 database/app.sqlite3 ".backup backup.sqlite3"`, which produces one consistent file.</Callout>
 
@@ -206,6 +206,8 @@ Parameters can be any of these classes. They are converted as follows:
 
 Anything else (an `NSURL`, an `NSSet`, a dictionary that is not valid JSON) fails with `KamoDatabaseErrorUnsupportedParameter`.
 
+Strings are bound with their full length, so a string that contains a NUL character (U+0000) is stored and read back whole, not cut at the NUL.
+
 Rows come back with SQLite's own types: `INTEGER` and `REAL` as `NSNumber`, `TEXT` as `NSString`, `BLOB` as `NSData` and `NULL` as `NSNull`. Nothing is converted back for you in raw queries: a boolean column reads as `@1` or `@0`, a date as its ISO-8601 string and a JSON column as a string. [Models](/docs/models#supported-property-types) do those conversions using the type of each property.
 
 ### Working with dates
@@ -254,7 +256,7 @@ Kamo's own codes:
 | `KamoDatabaseErrorClosed` | The connection was closed with `-close`. |
 | `KamoDatabaseErrorRolledBack` | A transaction block returned `NO`. |
 | `KamoDatabaseErrorNotFound` | A model's row is gone (saving, refreshing or deleting it), or a migration recorded as run has no class. |
-| `KamoDatabaseErrorException` | A migration or seeder raised; the exception's reason is in the message. |
+| `KamoDatabaseErrorException` | A migration, a seeder or a [model hook](/docs/models#hooks) raised; the exception's reason is in the message. |
 
 ### Exceptions from the query builder and models
 
@@ -281,25 +283,25 @@ If you write helpers of your own, `KamoRaiseDatabaseError(error)` raises the sam
 A transaction makes several statements succeed or fail together. `-transaction:error:` runs a block inside one:
 
 - Return `YES` from the block to commit. The method returns `YES` once the transaction is committed. If `BEGIN` or the commit itself fails, the transaction is rolled back and the method returns `NO` with SQLite's error.
-- Return `NO` to roll back. The method then returns `NO` with a `KamoDatabaseErrorRolledBack` error. The block cannot pass another error back: to know why a statement failed, keep its error in a `__block` variable declared before the block, as `stepError` below.
+- Return `NO` to roll back. The method then returns `NO` with a `KamoDatabaseErrorRolledBack` error.
 - If the block raises, the transaction is rolled back and the exception is raised again.
+
+To know why the block gave up, use `-transactionWithErrorBlock:error:` instead. Its block also receives an `NSError **`: when it returns `NO` after filling it, that error is the one the method returns. Pass it straight to the statements inside:
 
 ```objc
 NSError *error = nil;
-__block NSError *stepError = nil;
-BOOL ok = [db transaction:^BOOL(KamoDatabase *tx) {
-    if ([tx update:@"UPDATE accounts SET balance = balance - ? WHERE id = ?" params:@[@50, @1] error:&stepError] != 1) {
-        return NO;   // stepError is nil when the statement ran but changed no row
+BOOL ok = [db transactionWithErrorBlock:^BOOL(KamoDatabase *tx, NSError **blockError) {
+    if ([tx update:@"UPDATE accounts SET balance = balance - ? WHERE id = ?" params:@[@50, @1] error:blockError] != 1) {
+        return NO;   // no row changed and no error: KamoDatabaseErrorRolledBack
     }
-    if ([tx update:@"UPDATE accounts SET balance = balance + ? WHERE id = ?" params:@[@50, @2] error:&stepError] != 1) {
-        return NO;
-    }
-    return YES;
+    return [tx update:@"UPDATE accounts SET balance = balance + ? WHERE id = ?" params:@[@50, @2] error:blockError] == 1;
 } error:&error];
 if (!ok) {
-    NSLog(@"transfer failed: %@", (stepError ?: error).localizedDescription);
+    NSLog(@"transfer failed: %@", error.localizedDescription);   // the UPDATE's own error when it failed
 }
 ```
+
+A block that returns `NO` without setting `*blockError` still gives `KamoDatabaseErrorRolledBack`. Everything else, savepoints included, works as with `-transaction:error:`.
 
 Transactions start with `BEGIN IMMEDIATE`, which takes SQLite's write lock up front. That avoids the "database is locked" failures a deferred transaction can hit when it tries to upgrade from reading to writing halfway through.
 
@@ -344,15 +346,24 @@ Calling `-transaction:error:` inside a transaction creates a savepoint. Rolling 
 
 ## Concurrency and thread safety
 
-Kamo serves requests on several threads, and they all share one connection per database. A `KamoDatabase` is safe to use from any thread:
+Kamo serves requests on several threads, and they all share one `KamoDatabase`, which holds one writer connection and a small pool of read connections. It is safe to use from any thread:
 
-- Every call takes a recursive lock, so statements never interleave.
-- A transaction holds the lock until its block returns. Other threads wait for it to finish, so they never see half of a transaction, and calls made from inside the block on the same thread simply re-enter the lock.
+- Writes, schema changes and transactions go through the writer connection, behind a recursive lock, so statements never interleave.
+- A transaction holds the lock until its block returns. Other threads that write wait for it to finish, and calls made from inside the block on the same thread simply re-enter the lock.
+- Plain `SELECT` statements (and `WITH … SELECT`) from a thread that does not hold the lock run on one of the read connections instead, in parallel with each other and with the writer. They see every committed change, never the inside of an open transaction. Inside `-withLock:` or a transaction, reads go through the writer and see the block's own changes.
 - SQLite's WAL mode lets other processes, such as a migration command, read while the server writes. The 5 second busy timeout covers short write conflicts between processes.
+
+Read connections are opened on demand, up to `readConnectionLimit` (4 by default). Set it at boot to change the pool size, or to `0` to send every query through the writer:
+
+```objc
+[KamoDatabase defaultDatabase].readConnectionLimit = 8;
+```
+
+There is no pool for `:memory:` databases, nor for a file where SQLite could not turn on WAL (some network file systems): everything then goes through the writer, as one serialized connection.
 
 Two consequences are worth knowing:
 
-<Callout type="warning">Keep transactions short. While a block runs, every other request that touches the database waits. Never wait inside a transaction for work that itself uses the database on another thread (a `dispatch_sync` to a queue that runs a query, for example): that thread blocks on the lock you hold, and both wait forever.</Callout>
+<Callout type="warning">Keep transactions short. While a block runs, every other request that writes to the database waits. Never wait inside a transaction for work that itself writes to the database on another thread (a `dispatch_sync` to a queue that saves a model, for example): that thread blocks on the lock you hold, and both wait forever.</Callout>
 
 `lastInsertRowId` and `changes` report on the last statement of the connection, which may belong to another thread by the time you read them. Prefer the return values of `-insert:` and `-update:`, or read them inside `-withLock:`, which runs a block while holding the lock:
 

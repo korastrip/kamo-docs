@@ -23,11 +23,14 @@ A request is parsed once and does not change afterwards, except for its `method`
 // GET /posts/caf%C3%A9?page=2 HTTP/1.1
 request.method;        // "GET" (always uppercase)
 request.path;          // "/posts/café" (percent-decoded, starts with "/", no query string)
+request.rawPath;       // "/posts/caf%C3%A9" (still percent-encoded, no query string)
 request.target;        // "/posts/caf%C3%A9?page=2" (raw, as sent)
 request.queryString;   // "page=2" (raw, without the "?", empty string if none)
 request.httpVersion;   // "HTTP/1.1"
 request.host;          // value of the Host header, e.g. "blog.example.com"
 ```
+
+The router matches `rawPath`, not `path`: it splits it on `/` first and decodes each segment afterwards, so an encoded slash (`%2F`) stays inside its parameter (see [route parameters](/docs/routing#route-parameters)). The request logger and the error log print `rawPath` too, since a decoded path can contain a line break.
 
 `method` reflects [method spoofing](/docs/middleware#method-spoofing): a form `POST` with `_method=DELETE` reads as `DELETE` once the middleware has run. Route parameters are not on the request but on the context: `[ctx param:@"id"]` (see [routing](/docs/routing#route-parameters)).
 
@@ -76,7 +79,7 @@ NSDictionary *data = [ctx.request only:@[@"title", @"body"]];
 NSDictionary *rest = [ctx.request except:@[@"_csrf", @"_method"]];
 ```
 
-`only:` accepts dotted paths, and keeps them as flat keys in the result: `[request only:@[@"user.name"]]` gives `@{@"user.name": @"Jo"}`. `except:` works on top-level keys only. Keys that are missing are simply left out.
+Both accept dotted paths. `only:` keeps them as flat keys in the result: `[request only:@[@"user.name"]]` gives `@{@"user.name": @"Jo"}`. `except:` removes the nested value and keeps the rest of the structure: with `{"user": {"name": "Jo", "password": "secret"}}`, `[request except:@[@"user.password"]]` gives `@{@"user": @{@"name": @"Jo"}}`. Array indices work too (`items.0`). A key that literally contains a dot is removed as is. Keys that are missing are simply left out, and the request's own input is never modified.
 
 <Callout type="tip">For anything a user submits, prefer [validation](/docs/validation): `[ctx validate:schema]` returns only the declared fields, trimmed, converted and checked, and answers with errors when they are invalid.</Callout>
 
@@ -162,11 +165,13 @@ if (ctx.request.bodyParseError) {
 }
 ```
 
+JSON and XML property list bodies nested deeper than 256 arrays or objects are refused the same way, before they are parsed: `parsedBody` is `nil` and `bodyParseError` (domain `KamoHTTP`, code 400) says `Request body is nested too deeply`. Kamo does not answer for you: the request goes on with empty input, and a check like the one above turns it into a 400. The limit exists because GNUstep's recursive parsers would overflow the stack on a few hundred kilobytes of `[[[[...` and crash the whole server.
+
 For other content types (XML, CSV, a webhook signature check), read `body` and decode it yourself.
 
 ### Size limits
 
-The server rejects bodies larger than 10 MiB with `413 Payload Too Large`, and request heads larger than 64 KiB with `431`, before your code runs. A request must arrive completely within 30 seconds or it gets `408`. Chunked uploads and `Expect: 100-continue` are supported. The whole body is held in memory, uploaded files included.
+The server rejects bodies larger than 10 MiB with `413 Payload Too Large`, and request heads larger than 64 KiB with `431`, before your code runs. A request must arrive completely within 30 seconds or it gets `408`. All three limits can be changed with `MAX_BODY_SIZE`, `MAX_HEADER_SIZE` and `READ_TIMEOUT` (see [server limits](/docs/configuration#server-limits)). Chunked uploads and `Expect: 100-continue` are supported. The whole body is held in memory, uploaded files included.
 
 ## Uploaded files
 
@@ -202,13 +207,15 @@ Files sent in a `multipart/form-data` form are available as `KamoUploadedFile` o
 | Property | Content |
 |----------|---------|
 | `fieldName` | The form field name (`avatar`, `photos[]`). |
-| `filename` | The client's file name, reduced to its last path component: `C:\pics\me.PNG` becomes `me.PNG`. May be `nil`. |
+| `filename` | The client's file name, cleaned up (see below): `C:\pics\me.PNG` becomes `me.PNG`. May be `nil`. |
 | `extensionName` | Lowercased extension of `filename`, without the dot (`png`); empty string if none. |
 | `contentType` | The type the client declared (`image/png`). |
 | `data` | The file content as `NSData`. |
 | `size` | `data.length`, in bytes. |
 
-`moveToPath:error:` writes the file atomically, creating missing directories. A relative path is resolved against the current working directory, so build absolute paths from `ctx.app.rootPath`.
+`filename` is reduced to its last path component, so it never contains `/` or `\`. It is also cut at the first NUL character, as the file system would read it (`evil.php\0.jpg` becomes `evil.php`, so an extension check sees `php`), control characters are removed, and `.` or `..` become an empty string.
+
+`moveToPath:error:` writes the file atomically, creating missing directories. A relative path is resolved against the current working directory, so build absolute paths from `ctx.app.rootPath`. It returns `NO` with an error, and never raises, when the file cannot be written, including for a path that contains a NUL character.
 
 <Callout type="warning">`filename`, `extensionName` and `contentType` come from the client and can be anything. Never use the original name as a storage path; generate your own name, check the extension against an allow-list, and keep uploads out of directories that could execute or serve them unexpectedly.</Callout>
 

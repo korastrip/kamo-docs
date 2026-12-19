@@ -29,7 +29,7 @@ SESSION_MAX_AGE=7200
 | `SESSION_COOKIE_SECURE` | `true` en production | Ajoute l’attribut `Secure` au cookie |
 | `APP_KEY` | aucune | Chiffre les sessions en cookie et signe les identifiants de session |
 
-`APP_KEY` est obligatoire en production. Sans elle, le serveur démarre quand même, mais chaque requête qui passe par le middleware de session répond 500 et le log explique pourquoi. Dans une application générée par `kamo new`, ce middleware est global : seuls les fichiers de `public/` sont encore servis. En développement et en test, Kamo écrit un avertissement dans le log et utilise une clé temporaire : les sessions ne survivent donc pas à un redémarrage. `kamo new` écrit une clé pour vous et `kamo key:generate` en crée une nouvelle. Voir [Hachage et chiffrement](/fr/docs/hashing-encryption#the-application-key) pour les formats acceptés.
+`APP_KEY` est obligatoire en production. Sans elle, le serveur refuse de démarrer : `serve` affiche `Cannot start the server on …: APP_KEY is not set…` et se termine avec le statut 1. Les commandes qui ne servent pas de HTTP, comme `migration:run`, fonctionnent toujours. En développement et en test, Kamo écrit un avertissement dans le log et utilise une clé temporaire : les sessions ne survivent donc pas à un redémarrage. `kamo new` écrit une clé pour vous et `kamo key:generate` en crée une nouvelle. Voir [Hachage et chiffrement](/fr/docs/hashing-encryption#the-application-key) pour les formats acceptés.
 
 <Callout type="warning">
 Gardez la même `APP_KEY` d’un déploiement à l’autre. La changer invalide toutes les sessions, ce qui déconnecte tout le monde.
@@ -45,6 +45,18 @@ Gardez la même `APP_KEY` d’un déploiement à l’autre. La changer invalide 
 
 Le driver file crée son répertoire en mode `0700` et ses fichiers en mode `0600`, écrit de façon atomique (fichier temporaire, puis renommage), et supprime les fichiers expirés quand il les lit ainsi que lors d’environ 1 % des écritures.
 
+Le driver memory garde au plus 100 000 sessions (`maxSessions`). Quand une nouvelle session dépasserait ce nombre, il supprime les sessions expirées, puis celles qui expirent le plus tôt : un afflux de requêtes sans cookie ne peut donc pas épuiser la mémoire du serveur. Un visiteur dont la session a été supprimée en commence une nouvelle, déconnecté. Pour changer cette borne, donnez au middleware votre propre store :
+
+```objc title="start/kernel.m"
+KamoMemorySessionStore *store = [KamoMemorySessionStore new];
+store.maxSessions = 20000;
+KamoSessionConfig *config = [KamoSessionConfig configWithEnv:[KamoEnv sharedEnv]];
+config.store = store;
+[app use:[[KamoSessionMiddleware alloc] initWithConfig:config]];
+```
+
+Chaque visiteur qui passe par le middleware CSRF reçoit une session, puisque la session contient le jeton. Avec le driver file, un afflux de requêtes sans cookie crée donc autant de fichiers : [limitez le débit](/fr/docs/rate-limiting) de vos routes publiques et gardez un `SESSION_MAX_AGE` raisonnable.
+
 ### Le cookie de session
 
 Le cookie s’appelle `kamo_session`. Il est `HttpOnly`, `SameSite=Lax`, `Secure` en production, et a un `Max-Age` égal à `SESSION_MAX_AGE`. Avec les drivers memory et file, il contient l’identifiant de session signé avec `APP_KEY` ; avec le driver cookie, il contient la session chiffrée.
@@ -56,9 +68,9 @@ Le cookie s’appelle `kamo_session`. Il est `HttpOnly`, `SameSite=Lax`, `Secure
 ```objc title="start/kernel.m"
 void KamoRegisterMiddleware(KamoApplication *app) {
     [app use:[KamoRequestLoggerMiddleware new]];
+    [app use:[KamoShieldMiddleware middleware]];
     [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
     [app use:[KamoMethodSpoofingMiddleware new]];
-    [app use:[KamoShieldMiddleware middleware]];
     [app use:[KamoSessionMiddleware middleware]];   // ctx.session
     [app use:[KamoCSRFMiddleware middleware]];      // a besoin de la session
     // ...
@@ -227,7 +239,7 @@ Dans les templates, utilisez le helper `old()` :
 [ctx.session destroy];      // tout oublier, supprimer du store, expirer le cookie
 ```
 
-Régénérez l’identifiant chaque fois que les privilèges attachés à une session changent, pour empêcher la fixation de session. `-[KamoAuth login:]` et `-logout` le font déjà pour vous. L’ancien identifiant est supprimé du store à l’envoi de la réponse.
+Régénérez l’identifiant chaque fois que les privilèges attachés à une session changent, pour empêcher la fixation de session. `-[KamoAuth login:]` et `-logout` le font déjà pour vous, et remplacent en même temps le jeton CSRF. Quand vous appelez vous-même `regenerate`, faites-le suivre de `KamoCSRFRegenerateToken(ctx)` (voir [CSRF](/fr/docs/csrf#how-it-works)). L’ancien identifiant est supprimé du store à l’envoi de la réponse.
 
 `destroy` sert aux actions du type « supprimer mes données ». Les valeurs définies après `destroy` dans la même requête sont abandonnées.
 
@@ -316,8 +328,8 @@ Pour les tests de bout en bout, passez plutôt par l’application : envoyez une
 
 ## Limites
 
-- **Taille du cookie.** Les navigateurs limitent les cookies à environ 4 Ko, et le store cookie refuse tout ce qui dépasse (`maxCookieSize`, 4000 octets par défaut). Une session qui ne tient plus fait échouer la requête avec une 500 et une ligne de log explicite, plutôt que de perdre des données en silence. Stockez des identifiants, pas des objets, ou passez au driver file.
-- **Pas de révocation côté serveur avec le driver cookie.** Les données vivent dans le navigateur : vous ne pouvez ni lister ni supprimer les sessions d’un utilisateur depuis le serveur. Un cookie copié reste valide jusqu’à son expiration. Utilisez un store côté serveur si vous avez besoin de « se déconnecter partout ».
+- **Taille du cookie.** Les navigateurs limitent les cookies à environ 4 Ko, et le store cookie refuse tout ce qui dépasse (`maxCookieSize`, 4000 octets par défaut). Une session qui ne tient plus fait échouer la requête avec une 500 et une ligne de log explicite, plutôt que de perdre des données en silence. La seule exception concerne les anciennes saisies en flash, coupables habituelles après l’échec de validation d’un long textarea : quand ce sont elles qui rendent le cookie trop gros, elles ne sont pas mises en flash, un avertissement est écrit dans le log, et la redirection a lieu avec des champs vides. Stockez des identifiants, pas des objets, ou passez au driver file.
+- **Pas de révocation côté serveur avec le driver cookie.** Les données vivent dans le navigateur : vous ne pouvez ni lister ni supprimer les sessions d’un utilisateur depuis le serveur. La déconnexion donne un nouveau cookie au navigateur, mais une copie de l’ancien (volée, ou conservée par un proxy) reste valide jusqu’à son expiration, `SESSION_MAX_AGE` après sa dernière écriture. Utilisez le driver file ou memory quand une déconnexion doit mettre fin à la session partout à la fois, ou si vous avez besoin de « se déconnecter partout ».
 - **Les stores memory et file sont locaux.** Le store memory est perdu au redémarrage et n’est pas partagé entre processus ; le store file exige que toutes les instances voient le même répertoire. Derrière un load balancer, utilisez le driver cookie ou un store partagé personnalisé.
 - **Pas de verrou.** Deux requêtes simultanées du même visiteur chargent chacune la session, et la dernière à finir l’emporte. Ne comptez pas sur les sessions pour des compteurs ou pour tout ce qui ne doit perdre aucune mise à jour.
 - **Une requête, un thread.** Un `KamoSession` appartient à sa requête. Ne le partagez pas avec du travail en arrière-plan.

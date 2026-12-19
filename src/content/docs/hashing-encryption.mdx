@@ -66,7 +66,7 @@ In tests, lower it, either on the shared hasher or with a dedicated one:
 KamoHash *fast = [[KamoHash alloc] initWithIterations:1000];
 ```
 
-No minimum is enforced, so make sure a test setting never reaches production.
+No minimum is enforced, so make sure a test setting never reaches production. The maximum is `KamoHashMaxIterations` (10,000,000), the highest cost verification accepts: a higher `iterations` or `HASH_ITERATIONS` is lowered to it (the variable with a warning in the log), so the hasher never writes a hash it would reject.
 
 ### Upgrading old hashes
 
@@ -96,12 +96,12 @@ APP_KEY=base64:J2v8m4yL0VZt7uY2n1aQ6cX0bR9sE3kP5wD8fH1jK4o=
 kamo key:generate   # writes a new APP_KEY to .env
 ```
 
-A key that is set but too short raises when it is first used. When `APP_KEY` is missing:
+A key that is set but invalid (too short, bad base64) raises when it is first used. When `APP_KEY` is missing:
 
-- in production, it raises, so every request that goes through the session middleware answers 500 (in a generated application, every request except the files of `public/`) and the log tells you to run `kamo key:generate`;
+- in production, it raises;
 - in development and tests, Kamo logs a warning and uses a random temporary key, so sessions and encrypted values do not survive a restart.
 
-Commands that never serve HTTP, such as `migration:run`, work without a key.
+The session middleware checks the key before the server starts listening. A missing key in production, or an invalid key in any environment, therefore makes `serve` print `Cannot start the server on …` with the reason and exit with status 1, instead of starting a server that answers 500 to every request. Commands that never serve HTTP, such as `migration:run`, work without a key.
 
 <Callout type="warning">
 Treat `APP_KEY` like a password: keep it out of version control and use a different one per environment. Changing it logs everyone out and makes every value encrypted or signed with the old key unreadable.

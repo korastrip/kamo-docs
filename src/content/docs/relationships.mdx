@@ -143,9 +143,18 @@ User *author = [[post author] first];           // nil when user_id is NULL
 
 For `hasOne` and `belongsTo`, use `first` to get the model.
 
+The relationship's own condition is kept apart from the conditions you add: yours are grouped in parentheses and joined to it with `AND`. So an `orWhere` never escapes the relationship:
+
+```objc
+[[[[user posts] where:@"published" equals:@YES] orWhere:@"featured" equals:@YES] all];
+// WHERE user_id = ? AND (published = ? OR featured = ?)
+```
+
+The same holds for `update:` and `delete` on a relationship query: `[[[user posts] where:@"published" equals:@NO] delete]` only ever deletes that user's drafts.
+
 Each call runs a new query. If you need the same related rows several times, keep the result, or [preload](#eager-loading) them.
 
-<Callout type="warning">Query relationships on saved models. On a new model whose key is still `nil`, `[[user posts] all]` looks for posts whose `user_id IS NULL`, and returns posts that have no author instead of nothing.</Callout>
+A model that is not saved yet, or whose key is `nil`, has no related rows: `[[user posts] all]` on a new user returns an empty array, `count` is `0` and `first` is `nil`. Likewise, `[[post author] first]` is `nil` when `user_id` is `NULL`. The query never matches rows whose foreign key is `NULL`.
 
 ### Creating related models
 
@@ -248,9 +257,23 @@ NSArray<User *> *users = [[[User query] preload:@"posts" query:^(KamoQuery *post
 }] all];
 ```
 
-<Callout type="warning">The block is ignored when the name is dotted: `preload:@"posts.replies" query:` does not constrain anything. Nest a `preload:query:` inside the block instead, as above.</Callout>
+With a dotted name, the block constrains the last relationship of the path. This loads every user's posts, and only the approved replies of those posts:
 
-<Callout type="warning">All parents share one related query, so `limit:` in the block limits the total, not the rows per parent. `[posts limit:3]` loads three posts in all, not three per user. To show the latest three posts of each user, preload them all and take the first three of each array, or query per user.</Callout>
+```objc
+NSArray<User *> *users = [[[User query] preload:@"posts.replies" query:^(KamoQuery *replies) {
+    [replies where:@"approved" equals:@YES];
+}] all];
+```
+
+A `limit:` or `offset:` applies to each parent, not to the whole load. This loads the three latest posts of every user, whatever the number of users:
+
+```objc
+NSArray<User *> *users = [[[User query] preload:@"posts" query:^(KamoQuery *posts) {
+    [[posts orderByDesc:@"created_at"] limit:3];
+}] all];
+```
+
+The rows are numbered per parent in the query's order (by primary key without an `orderBy:`), with a `ROW_NUMBER()` window function, which needs SQLite 3.25 or later. A limit set in the relationship method itself is applied the same way.
 
 ### Lazy eager loading
 

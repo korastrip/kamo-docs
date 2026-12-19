@@ -240,10 +240,16 @@ Pour les données de référence, l’`INSERT OR IGNORE` de SQLite ignore les li
 
 ## Seeding en production
 
-`db:seed` n’a aucun garde-fou en production : la commande s’exécute partout où vous l’appelez. C’est utile pour les données de référence dont une base de production a besoin, et dangereux pour les comptes de démo aux mots de passe connus. Séparez les deux, et lancez le seeding de production par nom :
+Avec `KAMO_ENV=production`, `db:seed` refuse de s’exécuter sans `--force` : un seeder de démo ne peut donc pas atteindre la production par accident.
+
+```text
+  ERROR  db:seed is destructive; pass --force to run it in production.
+```
+
+Le seeding de production reste utile pour les données de référence dont la base a besoin, mais dangereux pour les comptes de démo aux mots de passe connus. Séparez les deux, et lancez le seeding de production par nom :
 
 ```sh
-KAMO_ENV=production ./build/release/blog db:seed CountrySeeder
+KAMO_ENV=production ./build/release/blog db:seed CountrySeeder --force
 ```
 
 `migration:fresh --seed` supprime d’abord toutes les tables : en production, la commande refuse donc de s’exécuter sans `--force`.

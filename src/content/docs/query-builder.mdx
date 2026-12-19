@@ -107,14 +107,18 @@ NSArray<NSDictionary *> *rows = [[[KamoQuery table:@"users"] select:@[@"id", @"e
 
 Each entry can be a column (`title`), a qualified column (`posts.title`), every column of a table (`users.*`), `*`, or a column with an alias (`users.email as author`). On a model query, a bare property name is mapped to its column.
 
-`selectRaw:` appends a raw SQL expression to the select list. Use it for computed values:
+`selectRaw:` adds a raw SQL expression to the select list. Like `select:`, it replaces the default `table.*`, so select the table's columns first when you want them too:
 
 ```objc
-NSArray<Post *> *posts = [[[Post query] selectRaw:@"length(body) AS body_length"] all];
+NSArray<Post *> *posts = [[[[Post query] select:@[@"posts.*"]] selectRaw:@"length(body) AS body_length"] all];
 NSNumber *length = [posts.firstObject attribute:@"body_length"];
+
+NSDictionary *row = [[[KamoQuery table:@"posts"] selectRaw:@"MAX(created_at) AS latest"] first];   // only "latest"
 ```
 
-When nothing was selected yet, `table.*` stays in front of the expression, so the query above selects `"posts".*, length(body) AS body_length`. For reports made only of aggregates (`COUNT`, `SUM`, `MAX`), a [raw query](/docs/database#selecting-rows) is clearer.
+<Callout type="warning">This changed: `selectRaw:` used to keep `table.*` in front of the expression when nothing was selected yet. A query such as `[[Post query] selectRaw:@"length(body) AS body_length"]` now selects only `length(body) AS body_length`, and its models come back without their columns. Add `select:@[@"posts.*"]` before it to keep the old result.</Callout>
+
+For reports made only of aggregates (`COUNT`, `SUM`, `MAX`), a [raw query](/docs/database#selecting-rows) is often clearer.
 
 `selectRaw:` is copied into the SQL as is. Never build it from user input.
 
@@ -193,6 +197,8 @@ NSArray *rows = [[[[KamoQuery table:@"users"] where:@"email" equals:@"ada@exampl
 ```
 
 <Callout type="warning">Conditions are written in the order you add them, without parentheses, and SQL evaluates `AND` before `OR`. `[[[q where:@"published" equals:@YES] where:@"user_id" equals:@1] orWhere:@"user_id" equals:@2]` means `published = 1 AND user_id = 1 OR user_id = 2`, which returns user 2's drafts too. Use a group whenever you mix `AND` and `OR`.</Callout>
+
+Queries that come from a [relationship](/docs/relationships#querying-relationships) are the exception: the relationship's own condition is always kept apart from yours, so an `orWhere` there cannot reach another parent's rows.
 
 ### Grouping conditions
 

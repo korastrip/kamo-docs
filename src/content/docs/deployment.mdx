@@ -25,16 +25,19 @@ On Linux the binary is linked against the toolchain's shared libraries in `/usr/
 
 ## Deployment checklist
 
-Before your application goes live, check that:
+Before your application goes live, go through this list. The sections below explain each step.
 
-- `KAMO_ENV=production` is set.
-- `APP_KEY` is set to a key generated with `kamo key:generate --show`, and stays the same across deployments.
-- `APP_DEBUG` is unset or `false`.
-- The application listens on `127.0.0.1` and only the reverse proxy is reachable from outside.
-- The site is served over HTTPS (session cookies are `Secure` in production).
-- The production stylesheet is built, if you use Tailwind.
-- Migrations have run with `migration:run`.
-- The database is backed up.
+- **`APP_KEY`.** Generate one per deployment with `kamo key:generate --show`, keep it secret, and keep it the same across releases. It encrypts cookie sessions and signs session ids and CSRF tokens: changing it logs everyone out. Without it the application refuses to start.
+- **`KAMO_ENV=production`.** It turns `app.debug` off (500 pages and JSON errors without exception names, messages or stack traces, see [debug mode](/docs/errors#debug-mode)), sets the `Secure` flag on the session cookie, and makes `migration:rollback`, `migration:reset`, `migration:fresh` and `db:seed` ask for `--force`. Never set `APP_DEBUG=true` in production.
+- **HTTPS behind a proxy.** Let Caddy or nginx terminate TLS. When the proxy runs on the same host, listen on `HOST=127.0.0.1` only. `TRUSTED_PROXIES` (exact addresses, comma-separated, default `127.0.0.1,::1`) lists the peers whose `X-Forwarded-For` is believed for `ctx.request.ip`, which rate limits and logs use. Do not set it to `*` unless only the proxy can reach the application (see [trusted proxies](/docs/requests#trusted-proxies)).
+- **HSTS.** Once HTTPS works, set `hstsMaxAge` on `KamoShieldMiddleware` (see [HTTPS headers](#https-headers)), and register the shield before the static files middleware. Consider a [Content Security Policy](/docs/csrf#content-security-policy).
+- **Rate limiting.** Throttle logins, sign-ups, token creation and the API (see [rate limiting](/docs/rate-limiting)). Every password check costs a full PBKDF2 hash (`HASH_ITERATIONS`, 600,000), so an unthrottled login form is also a way to burn your CPU.
+- **CORS.** With `allowCredentials`, give `KamoCORSMiddleware` the exact origins; with `*` it echoes whatever origin asks (see [CORS](/docs/middleware#cors)).
+- **Sessions.** The default cookie driver keeps no server state, so a copied cookie stays valid until it expires, even after logout. Use `SESSION_DRIVER=file` when logouts must be final, and keep `SESSION_MAX_AGE` short enough for your users (see [sessions limitations](/docs/sessions#limitations)).
+- **SQLite.** The database runs in WAL mode, so it lives in three files (`app.sqlite3`, `-wal`, `-shm`). Put `DB_PATH` on persistent storage outside `public/`, and back it up with `sqlite3 ... ".backup ..."` (safe while the application runs), not by copying the file (see [migrations in production](#migrations-in-production)).
+- **Limits.** Review `MAX_BODY_SIZE` (uploads), `MAX_HEADER_SIZE`, `KEEP_ALIVE_TIMEOUT` and `READ_TIMEOUT`, and set matching limits on the proxy (see [server limits](/docs/configuration#server-limits)).
+- **Logs.** `KamoRequestLoggerMiddleware` writes the method, the path (without the query string, control characters escaped), the status and the time at `LOG_LEVEL=info`, and nothing from headers or bodies.
+- **Build.** The production stylesheet is built, if you use Tailwind, and migrations have run with `migration:run`.
 
 ## Building for production
 
@@ -90,7 +93,8 @@ A few choices to make here:
 
 - **`HOST=127.0.0.1`.** The application should only be reachable through the reverse proxy. `request.ip` reads `X-Forwarded-For` only when the connection comes from a trusted proxy, by default loopback (`TRUSTED_PROXIES=127.0.0.1,::1`), which is exactly a Caddy running on the same host.
 - **`SESSION_DRIVER`.** `cookie`, the default, stores the session encrypted in the browser's cookie and survives restarts. `memory` loses every session when the process restarts. `file` stores sessions in `SESSION_FILE_PATH`, which must be writable. See [sessions](/docs/sessions).
-- **`APP_KEY`.** Generate it once and keep it. Changing it logs everyone out.
+- **`APP_KEY`.** Generate it once and keep it. Changing it logs everyone out. Without it (or with an invalid one) the server refuses to start and exits with status 1, so the mistake shows up in `systemctl status` and the logs at once.
+- **Server limits.** Request bodies are capped at 10 MiB and must arrive within 30 seconds. Raise `MAX_BODY_SIZE` or `READ_TIMEOUT` if your application accepts large uploads (see [server limits](/docs/configuration#server-limits)).
 
 The full list of variables is on the [configuration](/docs/configuration) page.
 
@@ -208,8 +212,6 @@ Once HTTPS works, you can tell browsers to always use it with HSTS. The security
 ```objc title="start/kernel.m"
 void KamoRegisterMiddleware(KamoApplication *app) {
     [app use:[KamoRequestLoggerMiddleware new]];
-    [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
-    [app use:[KamoMethodSpoofingMiddleware new]];
 
     KamoShieldMiddleware *shield = [KamoShieldMiddleware middleware];
     if (app.env.production) {
@@ -217,6 +219,8 @@ void KamoRegisterMiddleware(KamoApplication *app) {
     }
     [app use:shield];
 
+    [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
+    [app use:[KamoMethodSpoofingMiddleware new]];
     [app use:[KamoSessionMiddleware middleware]];
     // ...
 }
@@ -271,7 +275,7 @@ The image sets the production defaults itself:
 | `DB_PATH` | `/data/app.sqlite3` |
 | `SESSION_FILE_PATH` | `/data/sessions` |
 
-Inside a container the reverse proxy is not on loopback: set `TRUSTED_PROXIES` to its address (for example the Docker bridge gateway, `172.17.0.1`) so `request.ip` reports visitors rather than the proxy.
+Inside a container the reverse proxy is not on loopback: set `TRUSTED_PROXIES` to its address (for example the Docker bridge gateway, `172.17.0.1`) so `request.ip` reports visitors rather than the proxy. Otherwise [rate limits](/docs/rate-limiting#keys-and-the-client-ip) count every visitor as one client.
 
 `.env` is excluded by `.dockerignore`, so secrets never end up in the image. Pass them at run time instead, from a file that git and Docker both ignore:
 
@@ -305,13 +309,13 @@ If the `kamo` CLI is installed on the server, `kamo migration:run` works too, bu
 KAMO_BUILD=release kamo migration:run
 ```
 
-With `KAMO_ENV=production`, the commands that destroy data refuse to run without `--force`:
+With `KAMO_ENV=production`, the commands that destroy data, and `db:seed`, refuse to run without `--force`:
 
 | Command | In production |
 |---|---|
 | `migration:run` | Runs normally. |
 | `migration:status` | Runs normally. |
-| `db:seed` | Runs normally. Make sure your seeders are safe to run there. |
+| `db:seed` | Needs `--force`. Make sure your seeders are safe to run there. |
 | `migration:rollback` | Needs `--force`. |
 | `migration:reset` | Needs `--force`. |
 | `migration:fresh` | Needs `--force`. |

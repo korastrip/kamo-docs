@@ -175,7 +175,7 @@ Expressions look like JavaScript.
 
 **Literals**: `'single'` and `"double"` strings (with `\n`, `\t`, `\\`, `\'`, `\"`, `\uXXXX` escapes), numbers (`12`, `1.5`), `true`, `false`, `null` (also `nil` and `undefined`), arrays `[1, 2]` and dictionaries `{ title: 'x', 'data-id': 3, post }`, where a bare `post` is short for `post: post`.
 
-**Paths**: `post.title`, `post.author.name`, `items[0]`, `user['name']`. `post?.title` is accepted and behaves like `post.title`. Lookups never raise: a missing key, a `nil` value or an index out of range gives `nil`. Dictionaries are read with `objectForKey:`, other objects with key-value coding, so any property or zero-argument getter is reachable (`user.fullName`). `length` and `count` work on arrays, sets, dictionaries and strings. Keys from the memory-management families (`init...`, `copy...`, `new...`, `release`, `dealloc`...) are refused and give `nil`.
+**Paths**: `post.title`, `post.author.name`, `items[0]`, `user['name']`. A number after a dot is an index too: `items.0` is `items[0]`, and `grid.0.1` is `grid[0][1]`. `post?.title` is accepted and behaves like `post.title`. Lookups never raise: a missing key, a `nil` value or an index out of range gives `nil`. Dictionaries are read with `objectForKey:`, other objects with key-value coding, so any property or zero-argument getter is reachable (`user.fullName`). `length` and `count` work on arrays, sets, dictionaries and strings. Keys from the memory-management families (`init...`, `copy...`, `new...`, `release`, `dealloc`...) are refused and give `nil`.
 
 **Operators**, from lowest to highest precedence:
 
@@ -453,14 +453,14 @@ To render a form with errors directly instead of redirecting, pass them as an `e
 |--------|--------|
 | `upper(s)`, `lower(s)` | Case conversion. |
 | `capitalize(s)` | First letter uppercased. |
-| `truncate(s, n, suffix = '...')` | The first `n` characters plus the suffix, when longer. Never cuts a character in half. |
+| `truncate(s, n, suffix = '...')` | The first `n` characters plus the suffix, when longer. Never cuts a character in half. `n` is required: a missing or negative length is a render error. |
 | `nl2br(s)` | Escapes `s` and turns line breaks into `<br>`. |
 | `json(value)` | JSON with sorted keys, with `<`, `>`, `&` and `'` escaped, so `{{{ json(x) }}}` is safe inside a `<script>`. |
 | `default(value, fallback)` | `fallback` when `value` is `nil` or an empty string; `0` and `false` are kept. |
 | `length(value)` | Count of a collection or string; 0 for `nil`. |
 | `join(items, separator = ', ')` | Items formatted and joined. |
 | `date(value, format = 'yyyy-MM-dd HH:mm:ss')` | Formats an `NSDate`, a Unix timestamp or an ISO-8601 string with an `NSDateFormatter` pattern. |
-| `range(start, end)` | Integers from `start` to `end`, inclusive, counting down if needed. |
+| `range(start, end)` | Integers from `start` to `end`, inclusive, counting down if needed. At most 100,000 items: a larger range, or a bound that is not a number, is a render error. |
 | `route(name, params)` | URL of a named route, like `urlFor:params:` (see [routing](/docs/routing#named-routes)). |
 | `asset(path)` | `/path`, for files in `public/`; full URLs are returned as is. |
 | `safe(value)`, `raw(value)` | Marks a string as HTML, so `{{ }}` does not escape it. |
@@ -536,6 +536,7 @@ A few rules apply to every tag:
 - Spaces are allowed before the parentheses, `@if (user)`, and arguments may span several lines.
 - Tags work anywhere, even inside a line of text: `@if(user)Hi@else Hello@end`.
 - An `@word` that is not a tag, such as `@media`, `@import` or `me@example.com`, is plain text. So is a tag that needs arguments without a `(` after it (`@section of the page`).
+- A tag name glued to a word and followed by `.` or `-` and more text is read as an email address or a domain, not a tag: `bob@else.org` and `ann@end-user.net` print as they are. A glued tag followed by anything else is still a tag, as in `@if(user)Hi@else Hello@end`.
 - A line that holds only one tag, or only a `{{-- comment --}}`, disappears entirely with its line break, so tags do not leave blank lines. `@include`, `@yield` and `@!component` on their own line are replaced by their output without the line's indentation.
 
 ## Caching and reloading
@@ -584,7 +585,7 @@ partials/sidebar.kamo:12: unknown helper 'popularTags'
 
 Through `[ctx view:]`, a failure raises a 500 `KamoHTTPException` whose message is `Cannot render view "posts/index": ` followed by that description. In debug mode you see it on the error page; in production the visitor gets a generic 500 page.
 
-<Callout type="warning">In production, the reason for a template error is not shown and the default error handling does not log it either (only the request line with its 500 status appears). Check templates with `compileView:error:` at boot, and use an [`errorHandler`](/docs/errors#customizing-error-responses) if you want these failures in your logs.</Callout>
+<Callout type="tip">In production the reason is not shown to the visitor, but it is logged at the error level (`GET /posts -> 500 Cannot render view "posts/index": ...`), like every 5xx error. To catch template errors before any visitor does, check templates with `compileView:error:` at boot.</Callout>
 
 ## Thread safety
 

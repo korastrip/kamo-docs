@@ -25,16 +25,19 @@ Sous Linux, le binaire est lié aux bibliothèques partagées de la toolchain da
 
 ## Checklist de déploiement
 
-Avant la mise en ligne, vérifiez que :
+Avant la mise en ligne, parcourez cette liste. Les sections suivantes détaillent chaque étape.
 
-- `KAMO_ENV=production` est défini ;
-- `APP_KEY` contient une clé générée avec `kamo key:generate --show`, et reste la même d’un déploiement à l’autre ;
-- `APP_DEBUG` n’est pas défini ou vaut `false` ;
-- l’application écoute sur `127.0.0.1` et seul le reverse proxy est joignable de l’extérieur ;
-- le site est servi en HTTPS (les cookies de session sont `Secure` en production) ;
-- la feuille de style de production est compilée, si vous utilisez Tailwind ;
-- les migrations ont été exécutées avec `migration:run` ;
-- la base de données est sauvegardée.
+- **`APP_KEY`.** Générez-en une par déploiement avec `kamo key:generate --show`, gardez-la secrète, et conservez la même d’une version à l’autre. Elle chiffre les sessions en cookie et signe les ids de session et les jetons CSRF : la changer déconnecte tout le monde. Sans elle, l’application refuse de démarrer.
+- **`KAMO_ENV=production`.** Il désactive `app.debug` (pages 500 et erreurs JSON sans nom d’exception, message ni pile d’appels, voir [mode debug](/fr/docs/errors#debug-mode)), ajoute l’attribut `Secure` au cookie de session, et fait exiger `--force` à `migration:rollback`, `migration:reset`, `migration:fresh` et `db:seed`. Ne définissez jamais `APP_DEBUG=true` en production.
+- **HTTPS derrière un proxy.** Laissez Caddy ou nginx gérer TLS. Quand le proxy tourne sur la même machine, n’écoutez que sur `HOST=127.0.0.1`. `TRUSTED_PROXIES` (adresses exactes, séparées par des virgules, `127.0.0.1,::1` par défaut) liste les pairs dont le `X-Forwarded-For` est cru pour `ctx.request.ip`, que les limites de débit et les logs utilisent. Ne le mettez à `*` que si seul le proxy peut joindre l’application (voir [proxys de confiance](/fr/docs/requests#trusted-proxies)).
+- **HSTS.** Une fois le HTTPS en place, réglez `hstsMaxAge` sur `KamoShieldMiddleware` (voir [en-têtes HTTPS](#https-headers)), et enregistrez le shield avant le middleware des fichiers statiques. Envisagez une [Content Security Policy](/fr/docs/csrf#content-security-policy).
+- **Limitation de débit.** Limitez les connexions, les inscriptions, la création de jetons et l’API (voir [limitation de débit](/fr/docs/rate-limiting)). Chaque vérification de mot de passe coûte un hachage PBKDF2 complet (`HASH_ITERATIONS`, 600 000) : un formulaire de connexion sans limite est aussi un moyen d’épuiser votre CPU.
+- **CORS.** Avec `allowCredentials`, donnez à `KamoCORSMiddleware` les origines exactes ; avec `*`, il renvoie n’importe quelle origine qui le demande (voir [CORS](/fr/docs/middleware#cors)).
+- **Sessions.** Le driver cookie par défaut ne garde aucun état sur le serveur : un cookie copié reste valide jusqu’à son expiration, même après la déconnexion. Utilisez `SESSION_DRIVER=file` quand les déconnexions doivent être définitives, et gardez un `SESSION_MAX_AGE` assez court pour vos utilisateurs (voir [les limites des sessions](/fr/docs/sessions#limitations)).
+- **SQLite.** La base tourne en mode WAL : elle occupe donc trois fichiers (`app.sqlite3`, `-wal`, `-shm`). Placez `DB_PATH` sur un stockage persistant hors de `public/`, et sauvegardez-la avec `sqlite3 ... ".backup ..."` (sans risque pendant que l’application tourne), pas en copiant le fichier (voir [migrations en production](#migrations-in-production)).
+- **Limites.** Vérifiez `MAX_BODY_SIZE` (envois de fichiers), `MAX_HEADER_SIZE`, `KEEP_ALIVE_TIMEOUT` et `READ_TIMEOUT`, et réglez des limites équivalentes sur le proxy (voir [limites du serveur](/fr/docs/configuration#server-limits)).
+- **Logs.** `KamoRequestLoggerMiddleware` écrit la méthode, le chemin (sans la query string, caractères de contrôle échappés), le statut et la durée avec `LOG_LEVEL=info`, et rien qui vienne des en-têtes ou des corps.
+- **Build.** La feuille de style de production est compilée, si vous utilisez Tailwind, et les migrations ont été exécutées avec `migration:run`.
 
 ## Compiler pour la production
 
@@ -90,7 +93,8 @@ Quelques choix à faire :
 
 - **`HOST=127.0.0.1`.** L’application ne doit être joignable qu’à travers le reverse proxy. `request.ip` ne lit `X-Forwarded-For` que si la connexion vient d’un proxy de confiance, par défaut la boucle locale (`TRUSTED_PROXIES=127.0.0.1,::1`), ce qui correspond exactement à un Caddy installé sur la même machine.
 - **`SESSION_DRIVER`.** `cookie`, la valeur par défaut, stocke la session chiffrée dans le cookie du navigateur et survit aux redémarrages. `memory` perd toutes les sessions quand le processus redémarre. `file` stocke les sessions dans `SESSION_FILE_PATH`, qui doit être accessible en écriture. Voir [sessions](/fr/docs/sessions).
-- **`APP_KEY`.** Générez-la une fois et gardez-la. La changer déconnecte tout le monde.
+- **`APP_KEY`.** Générez-la une fois et gardez-la. La changer déconnecte tout le monde. Sans elle (ou avec une clé invalide), le serveur refuse de démarrer et se termine avec le statut 1 : l’erreur apparaît donc tout de suite dans `systemctl status` et dans les logs.
+- **Limites du serveur.** Les corps de requête sont limités à 10 Mio et doivent arriver en moins de 30 secondes. Augmentez `MAX_BODY_SIZE` ou `READ_TIMEOUT` si votre application accepte de gros envois (voir [limites du serveur](/fr/docs/configuration#server-limits)).
 
 La liste complète des variables se trouve sur la page [configuration](/fr/docs/configuration).
 
@@ -208,8 +212,6 @@ Une fois le HTTPS en place, vous pouvez demander aux navigateurs de toujours l�
 ```objc title="start/kernel.m"
 void KamoRegisterMiddleware(KamoApplication *app) {
     [app use:[KamoRequestLoggerMiddleware new]];
-    [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
-    [app use:[KamoMethodSpoofingMiddleware new]];
 
     KamoShieldMiddleware *shield = [KamoShieldMiddleware middleware];
     if (app.env.production) {
@@ -217,6 +219,8 @@ void KamoRegisterMiddleware(KamoApplication *app) {
     }
     [app use:shield];
 
+    [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
+    [app use:[KamoMethodSpoofingMiddleware new]];
     [app use:[KamoSessionMiddleware middleware]];
     // ...
 }
@@ -271,7 +275,7 @@ L’image définit elle-même les valeurs de production par défaut :
 | `DB_PATH` | `/data/app.sqlite3` |
 | `SESSION_FILE_PATH` | `/data/sessions` |
 
-Dans un conteneur, le reverse proxy n’est pas sur la boucle locale : définissez `TRUSTED_PROXIES` avec son adresse (par exemple la passerelle du bridge Docker, `172.17.0.1`) pour que `request.ip` indique l’adresse des visiteurs et non celle du proxy.
+Dans un conteneur, le reverse proxy n’est pas sur la boucle locale : définissez `TRUSTED_PROXIES` avec son adresse (par exemple la passerelle du bridge Docker, `172.17.0.1`) pour que `request.ip` indique l’adresse des visiteurs et non celle du proxy. Sans cela, les [limites de débit](/fr/docs/rate-limiting#keys-and-the-client-ip) comptent tous les visiteurs comme un seul client.
 
 `.env` est exclu par `.dockerignore` : les secrets ne se retrouvent jamais dans l’image. Passez-les plutôt au lancement, depuis un fichier ignoré à la fois par git et par Docker :
 
@@ -305,13 +309,13 @@ Si la CLI `kamo` est installée sur le serveur, `kamo migration:run` fonctionne 
 KAMO_BUILD=release kamo migration:run
 ```
 
-Avec `KAMO_ENV=production`, les commandes qui détruisent des données refusent de s’exécuter sans `--force` :
+Avec `KAMO_ENV=production`, les commandes qui détruisent des données, ainsi que `db:seed`, refusent de s’exécuter sans `--force` :
 
 | Commande | En production |
 |---|---|
 | `migration:run` | S’exécute normalement. |
 | `migration:status` | S’exécute normalement. |
-| `db:seed` | S’exécute normalement. Vérifiez que vos seeders peuvent y tourner sans risque. |
+| `db:seed` | Exige `--force`. Vérifiez que vos seeders peuvent y tourner sans risque. |
 | `migration:rollback` | Exige `--force`. |
 | `migration:reset` | Exige `--force`. |
 | `migration:fresh` | Exige `--force`. |

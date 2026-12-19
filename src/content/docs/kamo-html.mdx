@@ -191,6 +191,7 @@ When an attribute depends on code, it is often nicer to set it from inside the e
 Button(@"rounded bg-blue-600 px-4 py-2 text-white", ^{
     Attr(@"type", @"submit");
     Attr(@"disabled", form.isSubmitting);     // boolean: present or absent
+    Attr(@"tabindex", 0);                     // number: tabindex="0"
     Data(@"post-id", post.identifier);        // data-post-id="..."
     Aria(@"label", @"Save post");             // aria-label="..."
     AddClass(form.isSubmitting ? @"opacity-50" : nil);
@@ -202,6 +203,7 @@ Button(@"rounded bg-blue-600 px-4 py-2 text-white", ^{
 | --- | --- |
 | `Attr(name, NSString *value)` | Sets `name="value"`; `nil` removes the attribute. |
 | `Attr(name, BOOL present)` | Boolean attribute (`disabled`, `checked`, `open`...): present on `YES`, removed on `NO`. |
+| `Attr(name, number)` | `name="3"`, for an `NSInteger`, an `NSUInteger`, a `double` or an integer literal: `Attr(@"rows", 3)`, `Attr(@"max", items.count)`, `Attr(@"step", 0.5)`. |
 | `Attr(name)` | Boolean attribute, present. |
 | `Attrs(dict)` | Same rules as the dictionary argument. |
 | `AddClass(classes)` | Appends classes, normalizing whitespace and skipping duplicates. `nil` does nothing. |
@@ -212,7 +214,7 @@ Button(@"rounded bg-blue-600 px-4 py-2 text-white", ^{
 Setting an attribute that already exists keeps its position and replaces its value. The helpers raise `NSInternalInconsistencyException` when called outside a children block, because there is no element to act on.
 
 <Callout type="warning">
-`Attr(name, BOOL)` is for boolean attributes only. `Attr(@"rows", 3)` compiles, because `3` converts to `BOOL`, and renders a bare `rows` attribute. Pass numbers as strings (`Attr(@"rows", @"3")`) or in the dictionary (`@{@"rows": @3}`).
+An `int` that is not a literal is a condition, not a number. C gives comparisons and `!` the type `int`, so `Attr(@"checked", a == b)` must stay a boolean attribute; the price is that an `int` variable holding a number renders a bare attribute too. Cast it: `Attr(@"rows", (NSInteger)rowCount)`. `NSInteger`, `NSUInteger` and `double` variables, and literals such as `3`, are always numbers.
 </Callout>
 
 ## Escaping and raw
@@ -238,8 +240,17 @@ Li(@"flex items-center gap-2", ^{
 
 `KamoHTMLEscape(str)` is public if you need the same escaping elsewhere.
 
+Text inside `Script` and `StyleTag` is the exception. Browsers do not decode entities there, so it is written as is, and inline JavaScript and CSS keep their quotes, `&&` and `>`:
+
+```objc
+Script(nil, @"if (a && b > 0) document.body.dataset.ready = 'yes';");
+StyleTag(nil, @"nav > a { content: \"»\"; }");
+```
+
+Only what would end the element early is changed: `</script` (in any case) becomes `<\/script`, `</style` in a style becomes `<\/style`, and `<!--` in a script becomes `<\!--`. Inside JavaScript strings and CSS these mean the same thing.
+
 <Callout type="warning">
-Text inside `Script` and `StyleTag` is escaped like any other text, which breaks JavaScript and CSS that contain quotes or `<`. Load scripts with `Script(nil, @{@"src": @"/js/app.js"})`, or wrap trusted inline code in `Raw()`: `Script(^{ Raw(@"document.body.dataset.ready = 'yes';"); })`. Never put user input in a `Raw()` node.
+That protects the page structure, not your script. Never put user input in a `Script` or a `Raw()` node: pass data through a `data-` attribute, which is escaped, and read it from the script.
 </Callout>
 
 ## Documents and layouts

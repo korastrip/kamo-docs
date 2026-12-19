@@ -240,10 +240,16 @@ For reference data, SQLite's `INSERT OR IGNORE` skips rows that would violate a 
 
 ## Seeding in production
 
-`db:seed` has no production guard: it runs wherever you call it. That is useful for reference data a production database needs, and dangerous for demo accounts with known passwords. Keep the two apart, and seed production by name:
+With `KAMO_ENV=production`, `db:seed` refuses to run unless you pass `--force`, so a demo seeder cannot reach production by accident:
+
+```text
+  ERROR  db:seed is destructive; pass --force to run it in production.
+```
+
+Seeding production is still useful for reference data the database needs, but dangerous for demo accounts with known passwords. Keep the two apart, and seed production by name:
 
 ```sh
-KAMO_ENV=production ./build/release/blog db:seed CountrySeeder
+KAMO_ENV=production ./build/release/blog db:seed CountrySeeder --force
 ```
 
 `migration:fresh --seed` drops every table first, so in production it refuses to run without `--force`.

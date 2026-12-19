@@ -62,7 +62,7 @@ Chaque connexion est ouverte avec des réglages adaptés à un serveur web :
 | `PRAGMA foreign_keys = ON` | SQLite ignore les clés étrangères si on ne le lui demande pas. Kamo les fait toujours respecter : un `onDelete:@"cascade"` dans une [migration](/fr/docs/migrations#foreign-keys) déclenche donc vraiment la cascade. |
 | Délai d’attente (busy timeout) de 5 secondes | Quand un autre processus (par exemple `kamo migration:run` pendant que le serveur tourne) détient le verrou d’écriture, les requêtes attendent au lieu d’échouer immédiatement. |
 
-Les bases en mémoire ignorent les réglages WAL, qui ne s’appliquent pas à elles.
+Les bases en mémoire ignorent les réglages WAL, qui ne s’appliquent pas à elles. Les connexions de lecture décrites dans [concurrence](#concurrency-and-thread-safety) exécutent aussi `PRAGMA query_only = ON` : elles ne peuvent jamais écrire.
 
 <Callout type="tip">Pour sauvegarder une base en service, copiez le fichier `-wal` avec le fichier principal, ou utilisez `sqlite3 database/app.sqlite3 ".backup backup.sqlite3"`, qui produit un seul fichier cohérent.</Callout>
 
@@ -206,6 +206,8 @@ Les paramètres peuvent appartenir à l’une de ces classes. Ils sont convertis
 
 Tout le reste (un `NSURL`, un `NSSet`, un dictionnaire qui n’est pas du JSON valide) échoue avec `KamoDatabaseErrorUnsupportedParameter`.
 
+Les chaînes sont liées avec toute leur longueur : une chaîne qui contient un caractère NUL (U+0000) est stockée et relue en entier, sans être coupée au NUL.
+
 Les lignes reviennent avec les types propres à SQLite : `INTEGER` et `REAL` en `NSNumber`, `TEXT` en `NSString`, `BLOB` en `NSData` et `NULL` en `NSNull`. Dans les requêtes brutes, rien n’est reconverti pour vous : une colonne booléenne se lit `@1` ou `@0`, une date comme sa chaîne ISO-8601 et une colonne JSON comme une chaîne. Les [modèles](/fr/docs/models#supported-property-types) font ces conversions d’après le type de chaque propriété.
 
 ### Travailler avec les dates
@@ -254,7 +256,7 @@ Les codes propres à Kamo :
 | `KamoDatabaseErrorClosed` | La connexion a été fermée avec `-close`. |
 | `KamoDatabaseErrorRolledBack` | Un block de transaction a renvoyé `NO`. |
 | `KamoDatabaseErrorNotFound` | La ligne d’un modèle n’existe plus (à l’enregistrement, au rafraîchissement ou à la suppression), ou une migration marquée comme exécutée n’a pas de classe. |
-| `KamoDatabaseErrorException` | Une migration ou un seeder a levé une exception ; sa raison figure dans le message. |
+| `KamoDatabaseErrorException` | Une migration, un seeder ou un [hook de modèle](/fr/docs/models#hooks) a levé une exception ; sa raison figure dans le message. |
 
 ### Exceptions du query builder et des modèles
 
@@ -281,25 +283,25 @@ Si vous écrivez vos propres helpers, `KamoRaiseDatabaseError(error)` lève le m
 Une transaction fait réussir ou échouer plusieurs requêtes ensemble. `-transaction:error:` exécute un block à l’intérieur d’une transaction :
 
 - Renvoyez `YES` depuis le block pour valider (commit). La méthode renvoie `YES` une fois la transaction validée. Si `BEGIN` ou le commit lui-même échoue, la transaction est annulée et la méthode renvoie `NO` avec l’erreur de SQLite.
-- Renvoyez `NO` pour annuler (rollback). La méthode renvoie alors `NO` avec une erreur `KamoDatabaseErrorRolledBack`. Le block ne peut pas renvoyer une autre erreur : pour savoir pourquoi une requête a échoué, gardez son erreur dans une variable `__block` déclarée avant le block, comme `stepError` ci-dessous.
+- Renvoyez `NO` pour annuler (rollback). La méthode renvoie alors `NO` avec une erreur `KamoDatabaseErrorRolledBack`.
 - Si le block lève une exception, la transaction est annulée et l’exception est relancée.
+
+Pour savoir pourquoi le block a abandonné, utilisez plutôt `-transactionWithErrorBlock:error:`. Son block reçoit aussi un `NSError **` : quand il renvoie `NO` après l’avoir rempli, c’est cette erreur que renvoie la méthode. Passez-le directement aux requêtes du block :
 
 ```objc
 NSError *error = nil;
-__block NSError *stepError = nil;
-BOOL ok = [db transaction:^BOOL(KamoDatabase *tx) {
-    if ([tx update:@"UPDATE accounts SET balance = balance - ? WHERE id = ?" params:@[@50, @1] error:&stepError] != 1) {
-        return NO;   // stepError vaut nil si la requête s’est exécutée sans modifier de ligne
+BOOL ok = [db transactionWithErrorBlock:^BOOL(KamoDatabase *tx, NSError **blockError) {
+    if ([tx update:@"UPDATE accounts SET balance = balance - ? WHERE id = ?" params:@[@50, @1] error:blockError] != 1) {
+        return NO;   // aucune ligne modifiée et pas d’erreur : KamoDatabaseErrorRolledBack
     }
-    if ([tx update:@"UPDATE accounts SET balance = balance + ? WHERE id = ?" params:@[@50, @2] error:&stepError] != 1) {
-        return NO;
-    }
-    return YES;
+    return [tx update:@"UPDATE accounts SET balance = balance + ? WHERE id = ?" params:@[@50, @2] error:blockError] == 1;
 } error:&error];
 if (!ok) {
-    NSLog(@"transfer failed: %@", (stepError ?: error).localizedDescription);
+    NSLog(@"transfer failed: %@", error.localizedDescription);   // l’erreur de l’UPDATE lui-même s’il a échoué
 }
 ```
+
+Un block qui renvoie `NO` sans définir `*blockError` donne toujours `KamoDatabaseErrorRolledBack`. Tout le reste, savepoints compris, fonctionne comme avec `-transaction:error:`.
 
 Les transactions commencent par `BEGIN IMMEDIATE`, qui prend d’emblée le verrou d’écriture de SQLite. Cela évite les échecs « database is locked » qu’une transaction différée peut rencontrer quand elle tente de passer de la lecture à l’écriture en cours de route.
 
@@ -344,15 +346,24 @@ Appeler `-transaction:error:` à l’intérieur d’une transaction crée un sav
 
 ## Concurrence et thread safety
 
-Kamo traite les requêtes sur plusieurs threads, et tous partagent une seule connexion par base de données. Un `KamoDatabase` peut être utilisé sans risque depuis n’importe quel thread :
+Kamo traite les requêtes sur plusieurs threads, et tous partagent un même `KamoDatabase`, qui détient une connexion d’écriture et un petit pool de connexions de lecture. Il peut être utilisé sans risque depuis n’importe quel thread :
 
-- Chaque appel prend un verrou récursif : les requêtes ne s’entrelacent jamais.
-- Une transaction garde le verrou jusqu’au retour de son block. Les autres threads attendent qu’elle se termine, si bien qu’ils ne voient jamais une transaction à moitié faite, et les appels faits depuis le block sur le même thread reprennent simplement le verrou.
+- Les écritures, les changements de schéma et les transactions passent par la connexion d’écriture, derrière un verrou récursif : les requêtes ne s’entrelacent jamais.
+- Une transaction garde le verrou jusqu’au retour de son block. Les autres threads qui écrivent attendent qu’elle se termine, et les appels faits depuis le block sur le même thread reprennent simplement le verrou.
+- Les simples `SELECT` (et `WITH … SELECT`) d’un thread qui ne détient pas le verrou s’exécutent plutôt sur une des connexions de lecture, en parallèle entre eux et avec l’écriture. Ils voient toutes les modifications validées, jamais l’intérieur d’une transaction ouverte. Dans `-withLock:` ou dans une transaction, les lectures passent par la connexion d’écriture et voient les modifications du block lui-même.
 - Le mode WAL de SQLite permet à d’autres processus, comme une commande de migration, de lire pendant que le serveur écrit. Le délai d’attente de 5 secondes couvre les conflits d’écriture brefs entre processus.
+
+Les connexions de lecture sont ouvertes à la demande, jusqu’à `readConnectionLimit` (4 par défaut). Définissez-la au démarrage pour changer la taille du pool, ou à `0` pour faire passer toutes les requêtes par la connexion d’écriture :
+
+```objc
+[KamoDatabase defaultDatabase].readConnectionLimit = 8;
+```
+
+Il n’y a pas de pool pour les bases `:memory:`, ni pour un fichier sur lequel SQLite n’a pas pu activer WAL (certains systèmes de fichiers réseau) : tout passe alors par la connexion d’écriture, comme une seule connexion sérialisée.
 
 Deux conséquences sont à connaître :
 
-<Callout type="warning">Gardez les transactions courtes. Pendant qu’un block s’exécute, toutes les autres requêtes qui touchent à la base attendent. N’attendez jamais, dans une transaction, un travail qui utilise lui-même la base sur un autre thread (un `dispatch_sync` vers une queue qui exécute une requête, par exemple) : ce thread se bloque sur le verrou que vous détenez, et les deux s’attendent indéfiniment.</Callout>
+<Callout type="warning">Gardez les transactions courtes. Pendant qu’un block s’exécute, toutes les autres requêtes qui écrivent dans la base attendent. N’attendez jamais, dans une transaction, un travail qui écrit lui-même dans la base sur un autre thread (un `dispatch_sync` vers une queue qui enregistre un modèle, par exemple) : ce thread se bloque sur le verrou que vous détenez, et les deux s’attendent indéfiniment.</Callout>
 
 `lastInsertRowId` et `changes` portent sur la dernière requête de la connexion, qui peut appartenir à un autre thread au moment où vous les lisez. Préférez les valeurs renvoyées par `-insert:` et `-update:`, ou lisez-les dans `-withLock:`, qui exécute un block en détenant le verrou :
 

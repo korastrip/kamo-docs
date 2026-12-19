@@ -143,9 +143,18 @@ User *author = [[post author] first];           // nil si user_id est NULL
 
 Pour `hasOne` et `belongsTo`, utilisez `first` pour obtenir le modèle.
 
+La condition propre à la relation reste séparée des conditions que vous ajoutez : les vôtres sont regroupées entre parenthèses et reliées à elle par `AND`. Un `orWhere` ne sort donc jamais de la relation :
+
+```objc
+[[[[user posts] where:@"published" equals:@YES] orWhere:@"featured" equals:@YES] all];
+// WHERE user_id = ? AND (published = ? OR featured = ?)
+```
+
+Il en va de même pour `update:` et `delete` sur une requête de relation : `[[[user posts] where:@"published" equals:@NO] delete]` ne supprime jamais que les brouillons de cet utilisateur.
+
 Chaque appel exécute une nouvelle requête. Si vous avez besoin plusieurs fois des mêmes lignes liées, conservez le résultat, ou [préchargez-les](#eager-loading).
 
-<Callout type="warning">N’interrogez les relations que sur des modèles enregistrés. Sur un nouveau modèle dont la clé vaut encore `nil`, `[[user posts] all]` cherche les articles dont `user_id IS NULL`, et renvoie les articles sans auteur au lieu de ne rien renvoyer.</Callout>
+Un modèle qui n’est pas encore enregistré, ou dont la clé vaut `nil`, n’a aucune ligne liée : `[[user posts] all]` sur un nouvel utilisateur renvoie un tableau vide, `count` vaut `0` et `first` vaut `nil`. De même, `[[post author] first]` vaut `nil` quand `user_id` est `NULL`. La requête ne trouve jamais les lignes dont la clé étrangère est `NULL`.
 
 ### Créer des modèles liés
 
@@ -248,9 +257,23 @@ NSArray<User *> *users = [[[User query] preload:@"posts" query:^(KamoQuery *post
 }] all];
 ```
 
-<Callout type="warning">Le block est ignoré quand le nom contient des points : `preload:@"posts.replies" query:` ne contraint rien. Imbriquez plutôt un `preload:query:` dans le block, comme ci-dessus.</Callout>
+Avec un nom pointé, le block contraint la dernière relation du chemin. Ceci charge les articles de chaque utilisateur, et seulement les réponses approuvées de ces articles :
 
-<Callout type="warning">Tous les parents partagent une seule requête liée : un `limit:` dans le block limite donc le total, pas le nombre de lignes par parent. `[posts limit:3]` charge trois articles en tout, pas trois par utilisateur. Pour afficher les trois derniers articles de chaque utilisateur, préchargez-les tous et prenez les trois premiers de chaque tableau, ou faites une requête par utilisateur.</Callout>
+```objc
+NSArray<User *> *users = [[[User query] preload:@"posts.replies" query:^(KamoQuery *replies) {
+    [replies where:@"approved" equals:@YES];
+}] all];
+```
+
+Un `limit:` ou un `offset:` s’applique à chaque parent, pas au chargement entier. Ceci charge les trois derniers articles de chaque utilisateur, quel que soit le nombre d’utilisateurs :
+
+```objc
+NSArray<User *> *users = [[[User query] preload:@"posts" query:^(KamoQuery *posts) {
+    [[posts orderByDesc:@"created_at"] limit:3];
+}] all];
+```
+
+Les lignes sont numérotées par parent dans l’ordre de la requête (par clé primaire sans `orderBy:`), avec une fonction de fenêtrage `ROW_NUMBER()`, qui demande SQLite 3.25 ou plus récent. Une limite définie dans la méthode de relation elle-même s’applique de la même façon.
 
 ### Chargement anticipé différé
 

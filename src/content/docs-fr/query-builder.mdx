@@ -107,14 +107,18 @@ NSArray<NSDictionary *> *rows = [[[KamoQuery table:@"users"] select:@[@"id", @"e
 
 Chaque entrée peut être une colonne (`title`), une colonne qualifiée (`posts.title`), toutes les colonnes d’une table (`users.*`), `*`, ou une colonne avec un alias (`users.email as author`). Dans une requête de modèle, un nom de propriété seul est converti en sa colonne.
 
-`selectRaw:` ajoute une expression SQL brute à la liste des colonnes. Servez-vous-en pour les valeurs calculées :
+`selectRaw:` ajoute une expression SQL brute à la liste des colonnes. Comme `select:`, il remplace le `table.*` par défaut : sélectionnez d’abord les colonnes de la table si vous les voulez aussi :
 
 ```objc
-NSArray<Post *> *posts = [[[Post query] selectRaw:@"length(body) AS body_length"] all];
+NSArray<Post *> *posts = [[[[Post query] select:@[@"posts.*"]] selectRaw:@"length(body) AS body_length"] all];
 NSNumber *length = [posts.firstObject attribute:@"body_length"];
+
+NSDictionary *row = [[[KamoQuery table:@"posts"] selectRaw:@"MAX(created_at) AS latest"] first];   // seulement "latest"
 ```
 
-Si rien n’a encore été sélectionné, `table.*` reste devant l’expression : la requête ci-dessus sélectionne donc `"posts".*, length(body) AS body_length`. Pour des rapports composés uniquement d’agrégats (`COUNT`, `SUM`, `MAX`), une [requête brute](/fr/docs/database#selecting-rows) est plus lisible.
+<Callout type="warning">Ce comportement a changé : `selectRaw:` gardait auparavant `table.*` devant l’expression quand rien n’avait encore été sélectionné. Une requête comme `[[Post query] selectRaw:@"length(body) AS body_length"]` ne sélectionne plus que `length(body) AS body_length`, et ses modèles reviennent sans leurs colonnes. Ajoutez `select:@[@"posts.*"]` avant pour retrouver l’ancien résultat.</Callout>
+
+Pour des rapports composés uniquement d’agrégats (`COUNT`, `SUM`, `MAX`), une [requête brute](/fr/docs/database#selecting-rows) est souvent plus lisible.
 
 `selectRaw:` est recopié tel quel dans le SQL. Ne le construisez jamais à partir de saisies utilisateur.
 
@@ -193,6 +197,8 @@ NSArray *rows = [[[[KamoQuery table:@"users"] where:@"email" equals:@"ada@exampl
 ```
 
 <Callout type="warning">Les conditions sont écrites dans l’ordre où vous les ajoutez, sans parenthèses, et SQL évalue `AND` avant `OR`. `[[[q where:@"published" equals:@YES] where:@"user_id" equals:@1] orWhere:@"user_id" equals:@2]` signifie `published = 1 AND user_id = 1 OR user_id = 2`, ce qui renvoie aussi les brouillons de l’utilisateur 2. Utilisez un groupe dès que vous mélangez `AND` et `OR`.</Callout>
+
+Les requêtes issues d’une [relation](/fr/docs/relationships#querying-relationships) font exception : la condition propre à la relation est toujours tenue à part des vôtres, si bien qu’un `orWhere` ne peut pas y atteindre les lignes d’un autre parent.
 
 ### Grouper des conditions
 

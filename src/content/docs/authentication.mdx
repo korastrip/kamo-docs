@@ -22,9 +22,9 @@ Applications created with `kamo new` are already wired. Authentication lives in 
 
 void KamoRegisterMiddleware(KamoApplication *app) {
     [app use:[KamoRequestLoggerMiddleware new]];
+    [app use:[KamoShieldMiddleware middleware]];
     [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
     [app use:[KamoMethodSpoofingMiddleware new]];
-    [app use:[KamoShieldMiddleware middleware]];
     [app use:[KamoSessionMiddleware middleware]];
     [app use:[KamoCSRFMiddleware middleware]];
 
@@ -158,12 +158,16 @@ If you prefer a class, adopt the `KamoUserProvider` protocol instead. Its requir
 A few things happen behind the scenes:
 
 - The password is checked in constant time. When the user does not exist, Kamo still runs a full hash against a dummy value, so the response time does not reveal which emails have an account.
-- On success, the session id is regenerated before the user id is stored in it, which prevents session fixation.
+- On success, the session id and the [CSRF token](/docs/csrf#how-it-works) are regenerated before the user id is stored in the session, which prevents session fixation.
 - If the stored hash was made with fewer iterations than the current setting, and the provider implements `updatePasswordHash`, the password is re-hashed and saved.
 
 Give the same error message for an unknown email and a wrong password, as above, so that the form does not reveal which accounts exist either.
 
 `verifyCredentialsWithUID:password:` does the same checks without logging in. It is what you want when issuing an API token, or asking for the password again before a sensitive action.
+
+<Callout type="warning">
+Neither method limits the number of attempts, and each one costs a full password hash. Throttle your login and token endpoints, and count failed logins per IP and email: [protecting logins](/docs/rate-limiting#protecting-logins) shows how the example blog does it with `KamoLimiter`.
+</Callout>
 
 ### Logging in a known user
 
@@ -184,7 +188,7 @@ After registration, or after a login through another channel, log the user in di
 }
 ```
 
-`login:` also regenerates the session id. It raises if sessions are not enabled.
+`login:` also regenerates the session id and the CSRF token. It raises if sessions are not enabled.
 
 ### Logging out
 
@@ -198,7 +202,9 @@ After registration, or after a login through another channel, log the user in di
 }
 ```
 
-`logout` removes the user id (and any intended URL) from the session and regenerates the session id. Other session values are kept. Use a `POST` route for logout, protected by CSRF, so that another site cannot log your users out with a link.
+`logout` removes the user id (and any intended URL) from the session and regenerates the session id and the CSRF token. Other session values are kept. Use a `POST` route for logout, protected by CSRF, so that another site cannot log your users out with a link.
+
+With the default cookie session driver, the server keeps nothing: a copy of the old cookie, stolen or kept by a proxy, stays logged in until it expires. Use the file or memory driver when a logout must be final (see [sessions limitations](/docs/sessions#limitations)).
 
 ## Accessing the authenticated user
 
@@ -263,9 +269,9 @@ Register differently configured instances when the defaults do not fit:
 [app registerMiddleware:[KamoGuestMiddleware middlewareWithRedirectPath:@"/dashboard"] named:@"guest"];
 
 // API routes that only accept bearer tokens, never the session cookie.
-KamoRequireAuthMiddleware *tokenOnly = [KamoRequireAuthMiddleware middleware];
-tokenOnly.guards = @[KamoAuthGuardToken];
-[app registerMiddleware:tokenOnly named:@"auth.token"];
+KamoRequireAuthMiddleware *apiAuth = [KamoRequireAuthMiddleware middleware];
+apiAuth.guards = @[KamoAuthGuardToken];
+[app registerMiddleware:apiAuth named:@"api.auth"];
 ```
 
 `guards` on `KamoRequireAuthMiddleware` restricts which guards are accepted (`nil`, the default, accepts any). To disable a guard for the whole application, set `guards` on `KamoAuthMiddleware` instead. Its other settings are `sessionKey` (the session key holding the user id, `auth_user_id` by default) and `hasher` (`[KamoHash sharedHasher]` by default).
@@ -402,6 +408,22 @@ To revoke other tokens, such as all of a user's tokens after a password change, 
 [[[AccessToken query] where:@"user_id" equals:user.id] delete];
 ```
 
+### Token-only routes
+
+API routes are usually excluded from [CSRF checks](/docs/csrf#excluding-routes), since API clients have no form to carry a token. That is only safe if those routes never accept the session cookie. With the plain `auth` middleware, a visitor logged in to your site who opens a page on another site could be made to post to `/api/posts`: the browser attaches the session cookie, no CSRF check runs, and the post is created in their name.
+
+Protect them with a `KamoRequireAuthMiddleware` limited to the token guard instead, registered as `api.auth` in the [example above](#changing-the-paths-and-guards):
+
+```objc title="start/routes.m"
+[[[router group:^{
+    [[router get:@"/posts" action:@"ApiPostsController#index"] as:@"posts.index"];
+    [[[router post:@"/posts" action:@"ApiPostsController#store"] as:@"posts.store"] middleware:@[@"api.auth"]];
+    [[router post:@"/tokens" action:@"ApiTokensController#store"] as:@"tokens.store"];
+}] prefix:@"/api"] as:@"api"];
+```
+
+A request without a bearer token is then anonymous for `api.auth`, even with a valid session cookie: JSON clients get a `401`, anything else a redirect to the login page. This is how the example blog in the Kamo repository protects its API.
+
 ## Authentication in views
 
 The auth middleware shares two variables with every view rendered through `[ctx view:]`:
@@ -431,6 +453,5 @@ In a [KamoHTML](/docs/kamo-html) page, pass the user (or the context) to your fu
 Kamo covers identification and the session and token mechanics. It does not include:
 
 - a "remember me" cookie: logins last as long as the session (`SESSION_MAX_AGE`, sliding);
-- login throttling: protect your login and token endpoints with a rate limiter, for example in a reverse proxy;
 - password reset, email verification or two-factor authentication: [`KamoEncrypter`](/docs/hashing-encryption#signing-values) and [`KamoCrypto`](/docs/hashing-encryption#random-tokens-and-hashes) give you the building blocks for signed links and one-time codes;
 - authorization (roles, policies): check permissions in your controllers or in a middleware of your own.

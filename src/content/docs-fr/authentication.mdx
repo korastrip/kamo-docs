@@ -22,9 +22,9 @@ Les applications créées avec `kamo new` sont déjà configurées. L’authenti
 
 void KamoRegisterMiddleware(KamoApplication *app) {
     [app use:[KamoRequestLoggerMiddleware new]];
+    [app use:[KamoShieldMiddleware middleware]];
     [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
     [app use:[KamoMethodSpoofingMiddleware new]];
-    [app use:[KamoShieldMiddleware middleware]];
     [app use:[KamoSessionMiddleware middleware]];
     [app use:[KamoCSRFMiddleware middleware]];
 
@@ -158,12 +158,16 @@ Si vous préférez une classe, adoptez plutôt le protocole `KamoUserProvider`. 
 En coulisses, plusieurs choses se passent :
 
 - Le mot de passe est vérifié en temps constant. Quand l’utilisateur n’existe pas, Kamo calcule quand même un haché complet sur une valeur factice : le temps de réponse ne révèle donc pas quels e-mails ont un compte.
-- En cas de succès, l’id de session est régénéré avant que l’id de l’utilisateur y soit stocké, ce qui empêche la fixation de session.
+- En cas de succès, l’id de session et le [jeton CSRF](/fr/docs/csrf#how-it-works) sont régénérés avant que l’id de l’utilisateur soit stocké dans la session, ce qui empêche la fixation de session.
 - Si le haché stocké a été calculé avec moins d’itérations que le réglage actuel, et que le provider implémente `updatePasswordHash`, le mot de passe est re-haché et enregistré.
 
 Affichez le même message d’erreur pour un e-mail inconnu et pour un mauvais mot de passe, comme ci-dessus, pour que le formulaire ne révèle pas non plus quels comptes existent.
 
 `verifyCredentialsWithUID:password:` fait les mêmes vérifications sans connecter l’utilisateur. C’est ce qu’il vous faut pour délivrer un jeton d’API, ou pour redemander le mot de passe avant une action sensible.
+
+<Callout type="warning">
+Aucune des deux méthodes ne limite le nombre de tentatives, et chacune coûte un hachage complet du mot de passe. Limitez le débit de vos endpoints de connexion et de jetons, et comptez les connexions échouées par IP et par email : [protéger les connexions](/fr/docs/rate-limiting#protecting-logins) montre comment le blog d’exemple le fait avec `KamoLimiter`.
+</Callout>
 
 ### Connecter un utilisateur connu
 
@@ -184,7 +188,7 @@ Après une inscription, ou une connexion passée par un autre canal, connectez d
 }
 ```
 
-`login:` régénère lui aussi l’id de session. Il lève une exception si les sessions ne sont pas activées.
+`login:` régénère lui aussi l’id de session et le jeton CSRF. Il lève une exception si les sessions ne sont pas activées.
 
 ### Déconnexion
 
@@ -198,7 +202,9 @@ Après une inscription, ou une connexion passée par un autre canal, connectez d
 }
 ```
 
-`logout` retire de la session l’id de l’utilisateur (et l’éventuelle URL prévue), puis régénère l’id de session. Les autres valeurs de la session sont conservées. Utilisez une route `POST` pour la déconnexion, protégée contre le CSRF, pour qu’un autre site ne puisse pas déconnecter vos utilisateurs avec un simple lien.
+`logout` retire de la session l’id de l’utilisateur (et l’éventuelle URL prévue), puis régénère l’id de session et le jeton CSRF. Les autres valeurs de la session sont conservées. Utilisez une route `POST` pour la déconnexion, protégée contre le CSRF, pour qu’un autre site ne puisse pas déconnecter vos utilisateurs avec un simple lien.
+
+Avec le driver de session cookie par défaut, le serveur ne garde rien : une copie de l’ancien cookie, volée ou conservée par un proxy, reste connectée jusqu’à son expiration. Utilisez le driver file ou memory quand une déconnexion doit être définitive (voir [les limites des sessions](/fr/docs/sessions#limitations)).
 
 ## Accéder à l’utilisateur authentifié
 
@@ -263,9 +269,9 @@ Si les valeurs par défaut ne vous conviennent pas, enregistrez des instances co
 [app registerMiddleware:[KamoGuestMiddleware middlewareWithRedirectPath:@"/dashboard"] named:@"guest"];
 
 // Routes d’API qui n’acceptent que les jetons Bearer, jamais le cookie de session.
-KamoRequireAuthMiddleware *tokenOnly = [KamoRequireAuthMiddleware middleware];
-tokenOnly.guards = @[KamoAuthGuardToken];
-[app registerMiddleware:tokenOnly named:@"auth.token"];
+KamoRequireAuthMiddleware *apiAuth = [KamoRequireAuthMiddleware middleware];
+apiAuth.guards = @[KamoAuthGuardToken];
+[app registerMiddleware:apiAuth named:@"api.auth"];
 ```
 
 Sur `KamoRequireAuthMiddleware`, `guards` limite les guards acceptés (`nil`, la valeur par défaut, les accepte tous). Pour désactiver un guard dans toute l’application, réglez plutôt `guards` sur `KamoAuthMiddleware`. Ses autres réglages sont `sessionKey` (la clé de session qui contient l’id de l’utilisateur, `auth_user_id` par défaut) et `hasher` (`[KamoHash sharedHasher]` par défaut).
@@ -402,6 +408,22 @@ Pour révoquer d’autres jetons, par exemple tous ceux d’un utilisateur aprè
 [[[AccessToken query] where:@"user_id" equals:user.id] delete];
 ```
 
+### Routes réservées aux jetons
+
+Les routes d’API sont en général exclues des [vérifications CSRF](/fr/docs/csrf#excluding-routes), puisque les clients d’API n’ont pas de formulaire pour porter un jeton. Ce n’est sûr que si ces routes n’acceptent jamais le cookie de session. Avec le middleware `auth` simple, un visiteur connecté à votre site qui ouvre une page d’un autre site pourrait être amené à poster vers `/api/posts` : le navigateur joint le cookie de session, aucune vérification CSRF ne s’exécute, et l’article est créé en son nom.
+
+Protégez-les plutôt avec un `KamoRequireAuthMiddleware` limité au guard de jeton, enregistré sous le nom `api.auth` dans l’[exemple plus haut](#changing-the-paths-and-guards) :
+
+```objc title="start/routes.m"
+[[[router group:^{
+    [[router get:@"/posts" action:@"ApiPostsController#index"] as:@"posts.index"];
+    [[[router post:@"/posts" action:@"ApiPostsController#store"] as:@"posts.store"] middleware:@[@"api.auth"]];
+    [[router post:@"/tokens" action:@"ApiTokensController#store"] as:@"tokens.store"];
+}] prefix:@"/api"] as:@"api"];
+```
+
+Une requête sans jeton Bearer est alors anonyme pour `api.auth`, même avec un cookie de session valide : les clients JSON reçoivent une `401`, tous les autres une redirection vers la page de connexion. C’est ainsi que le blog d’exemple du dépôt Kamo protège son API.
+
 ## L’authentification dans les vues
 
 Le middleware d’authentification partage deux variables avec toutes les vues rendues via `[ctx view:]` :
@@ -431,6 +453,5 @@ Dans une page [KamoHTML](/fr/docs/kamo-html), passez l’utilisateur (ou le cont
 Kamo s’occupe de l’identification et de la mécanique des sessions et des jetons. Il ne fournit pas :
 
 - de cookie « se souvenir de moi » : une connexion dure aussi longtemps que la session (`SESSION_MAX_AGE`, glissant) ;
-- de limitation des tentatives de connexion : protégez vos endpoints de connexion et de jetons avec un rate limiter, par exemple dans un reverse proxy ;
 - de réinitialisation du mot de passe, de vérification d’e-mail ni d’authentification à deux facteurs : [`KamoEncrypter`](/fr/docs/hashing-encryption#signing-values) et [`KamoCrypto`](/fr/docs/hashing-encryption#random-tokens-and-hashes) vous donnent les briques pour des liens signés et des codes à usage unique ;
 - d’autorisation (rôles, policies) : vérifiez les permissions dans vos contrôleurs ou dans un middleware à vous.

@@ -22,7 +22,14 @@ This page also covers `KamoShieldMiddleware`, which adds security headers such a
 
 `GET`, `HEAD` and `OPTIONS` requests are never checked, which is one more reason to never change data in a `GET` handler.
 
-The token stays the same for the whole life of the session, so several tabs and the back button keep working.
+The token stays the same for the life of the session, so several tabs and the back button keep working. It only changes with the session id: `[ctx.auth login:]` and `[ctx.auth logout]` regenerate both, so a token seen before login is useless afterwards. If you call `[ctx.session regenerate]` yourself, call `KamoCSRFRegenerateToken(ctx)` right after it:
+
+```objc
+[ctx.session regenerate];
+KamoCSRFRegenerateToken(ctx);   // new token, and csrfToken / csrfField updated for this request's views
+```
+
+Forms rendered before a login or logout (in another tab, say) carry the old token and get a 403 once submitted: reload the page to get a fresh one.
 
 ## Setup
 
@@ -123,9 +130,25 @@ csrf.exceptPaths = @[@"/webhooks/stripe", @"/api/*"];
 
 An entry is either an exact path, or a prefix ending in `*`. `/api/*` matches `/api` and everything under `/api/`. Excluded routes must authenticate their callers some other way, such as a signature check for webhooks.
 
+Paths are compared as the router sees them: split on `/` before percent-decoding, with repeated slashes ignored. `//api//things` and `/%61pi/things` reach the same routes as `/api/things`, so they are excluded too, while `/api%2Fx/account`, whose first segment is `api/x`, is not under `/api/*` and is checked.
+
 <Callout type="warning">
 Excluding a path also removes CSRF protection for browsers that call it with the session cookie. If you exclude `/api/*`, make sure those routes only accept [bearer tokens](/docs/authentication#api-tokens), for example with a `KamoRequireAuthMiddleware` whose `guards` is `@[KamoAuthGuardToken]`. The session cookie's `SameSite=Lax` attribute blocks cross-site `POST` requests in current browsers, but it should not be your only line of defense.
 </Callout>
+
+The plain `auth` middleware accepts the session cookie, so it is not enough on an excluded path: a hidden form on another site could post there with a logged-in visitor's cookie, and no CSRF check would stop it. Register a token-only variant for the API, as the example blog does:
+
+```objc title="start/kernel.m"
+KamoCSRFMiddleware *csrf = [KamoCSRFMiddleware middleware];
+csrf.exceptPaths = @[@"/api/*"];
+[app use:csrf];
+
+KamoRequireAuthMiddleware *apiAuth = [KamoRequireAuthMiddleware middleware];
+apiAuth.guards = @[KamoAuthGuardToken];   // bearer token only, never the session cookie
+[app registerMiddleware:apiAuth named:@"api.auth"];
+```
+
+Then protect every `/api` route that changes data with `api.auth` rather than `auth`. A forged form post carries no bearer token and is turned away (see [token-only routes](/docs/authentication#token-only-routes)).
 
 ### Bearer token requests
 
@@ -139,17 +162,23 @@ csrf.fieldName = @"_token";          // default @"_csrf"
 csrf.headerName = @"X-XSRF-Token";   // default @"X-CSRF-Token"
 ```
 
+The `csrfField` variable follows `fieldName`: with the settings above, `{{ csrfField }}` renders `<input type="hidden" name="_token" value="...">`. To build the same input in code, use `[[KamoCSRFField alloc] initWithToken:token fieldName:@"_token"]`.
+
 <Callout type="warning">
-`csrfField` and `csrfField()` always render a field named `_csrf`. If you change `fieldName`, write the hidden input yourself with `csrfToken`.
+The `csrfField()` helper always renders a field named `_csrf`. If you change `fieldName`, print the `csrfField` variable instead.
 </Callout>
 
 ## Security headers
 
-`KamoShieldMiddleware` adds a handful of response headers that close common holes. Register it early, as new applications do:
+`KamoShieldMiddleware` adds a handful of response headers that close common holes. Register it early, before the static files middleware, as new applications do:
 
 ```objc title="start/kernel.m"
+[app use:[KamoRequestLoggerMiddleware new]];
 [app use:[KamoShieldMiddleware middleware]];
+[app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
 ```
+
+The static files middleware answers without calling `next()`, so only the middleware registered before it applies to files in `public/`. Registered after it, the shield leaves your static files (HTML pages included) without these headers. Applications created before this order became the default should move the line up.
 
 By default it sends:
 

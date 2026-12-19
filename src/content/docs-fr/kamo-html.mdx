@@ -191,6 +191,7 @@ Quand un attribut dépend du code, il est souvent plus agréable de le définir 
 Button(@"rounded bg-blue-600 px-4 py-2 text-white", ^{
     Attr(@"type", @"submit");
     Attr(@"disabled", form.isSubmitting);     // booléen : présent ou absent
+    Attr(@"tabindex", 0);                     // nombre : tabindex="0"
     Data(@"post-id", post.identifier);        // data-post-id="..."
     Aria(@"label", @"Save post");             // aria-label="..."
     AddClass(form.isSubmitting ? @"opacity-50" : nil);
@@ -202,6 +203,7 @@ Button(@"rounded bg-blue-600 px-4 py-2 text-white", ^{
 | --- | --- |
 | `Attr(name, NSString *value)` | Définit `name="value"` ; `nil` retire l’attribut. |
 | `Attr(name, BOOL present)` | Attribut booléen (`disabled`, `checked`, `open`...) : présent avec `YES`, retiré avec `NO`. |
+| `Attr(name, number)` | `name="3"`, pour un `NSInteger`, un `NSUInteger`, un `double` ou un entier littéral : `Attr(@"rows", 3)`, `Attr(@"max", items.count)`, `Attr(@"step", 0.5)`. |
 | `Attr(name)` | Attribut booléen, présent. |
 | `Attrs(dict)` | Mêmes règles que l’argument dictionnaire. |
 | `AddClass(classes)` | Ajoute des classes, en normalisant les espaces et en ignorant les doublons. `nil` ne fait rien. |
@@ -212,7 +214,7 @@ Button(@"rounded bg-blue-600 px-4 py-2 text-white", ^{
 Redéfinir un attribut existant conserve sa position et remplace sa valeur. Les helpers lèvent `NSInternalInconsistencyException` s’ils sont appelés hors d’un block d’enfants, puisqu’il n’y a alors aucun élément sur lequel agir.
 
 <Callout type="warning">
-`Attr(name, BOOL)` est réservé aux attributs booléens. `Attr(@"rows", 3)` compile, car `3` se convertit en `BOOL`, et produit un attribut `rows` sans valeur. Passez les nombres sous forme de chaînes (`Attr(@"rows", @"3")`) ou dans le dictionnaire (`@{@"rows": @3}`).
+Un `int` qui n’est pas un littéral est une condition, pas un nombre. En C, les comparaisons et `!` ont le type `int` : `Attr(@"checked", a == b)` doit donc rester un attribut booléen. La contrepartie, c’est qu’une variable `int` qui contient un nombre produit elle aussi un attribut sans valeur. Convertissez-la : `Attr(@"rows", (NSInteger)rowCount)`. Les variables `NSInteger`, `NSUInteger` et `double`, et les littéraux comme `3`, sont toujours des nombres.
 </Callout>
 
 ## Échappement et Raw
@@ -238,8 +240,17 @@ Li(@"flex items-center gap-2", ^{
 
 `KamoHTMLEscape(str)` est public si vous avez besoin du même échappement ailleurs.
 
+Le texte placé dans `Script` et `StyleTag` fait exception. Les navigateurs n’y décodent pas les entités : il est donc écrit tel quel, et le JavaScript et le CSS inline gardent leurs guillemets, leurs `&&` et leurs `>` :
+
+```objc
+Script(nil, @"if (a && b > 0) document.body.dataset.ready = 'yes';");
+StyleTag(nil, @"nav > a { content: \"»\"; }");
+```
+
+Seul ce qui terminerait l’élément trop tôt est modifié : `</script` (quelle que soit la casse) devient `<\/script`, `</style` dans un style devient `<\/style`, et `<!--` dans un script devient `<\!--`. Dans les chaînes JavaScript et en CSS, cela revient au même.
+
 <Callout type="warning">
-Le texte placé dans `Script` et `StyleTag` est échappé comme n’importe quel texte, ce qui casse le JavaScript et le CSS qui contiennent des guillemets ou des `<`. Chargez les scripts avec `Script(nil, @{@"src": @"/js/app.js"})`, ou enveloppez le code inline de confiance dans `Raw()` : `Script(^{ Raw(@"document.body.dataset.ready = 'yes';"); })`. Ne mettez jamais de données utilisateur dans un nœud `Raw()`.
+Cela protège la structure de la page, pas votre script. Ne mettez jamais de données utilisateur dans un `Script` ou un nœud `Raw()` : passez-les par un attribut `data-`, qui est échappé, et lisez-le depuis le script.
 </Callout>
 
 ## Documents et layouts

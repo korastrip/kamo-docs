@@ -179,7 +179,7 @@ With the generated `Dockerfile`, run a one-off container that shares the data vo
 docker run --rm --env-file .env.production -v blog-data:/data blog /app/blog migration:run
 ```
 
-When `KAMO_ENV` is `production`, the destructive commands `migration:rollback`, `migration:reset` and `migration:fresh` refuse to run unless you add `--force`:
+When `KAMO_ENV` is `production`, the destructive commands `migration:rollback`, `migration:reset` and `migration:fresh` refuse to run unless you add `--force` (so does [`db:seed`](/docs/seeding#seeding-in-production)):
 
 ```sh
 ./build/release/blog migration:rollback --force
@@ -241,7 +241,7 @@ Each method adds a column and returns a `KamoColumnBuilder` you can chain [modif
 | Method | SQL type | Notes |
 |---|---|---|
 | `increments:` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Auto-incrementing primary key. An alias of SQLite's `rowid`. |
-| `bigIncrements:` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Same as `increments:`: SQLite integers are always 64-bit. |
+| `bigIncrements:` | `INTEGER PRIMARY KEY AUTOINCREMENT` | The same SQL as `increments:`, the only form SQLite accepts for an auto-incremented `rowid`, which is already 64-bit. The column builder's `type` says `BIGINT`, for code that reads the declared type. |
 | `string:` | `VARCHAR(255)` | |
 | `string:length:` | `VARCHAR(n)` | SQLite does not enforce the length; validate input instead. |
 | `text:` | `TEXT` | |

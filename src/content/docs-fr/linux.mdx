@@ -150,7 +150,7 @@ static NSString *PostTimestamp(NSDate *date) {
 
 ### Sortie texte
 
-Ne vous fiez pas au texte exact de `-description` : il diffère entre les deux Foundation, en particulier pour les collections. Ne comparez pas non plus du JSON sérialisé sous forme de chaînes : GNUstep écrit `{"a": 1}` là où Apple écrit `{"a":1}`. Analysez-le et comparez les objets. `NSJSONSerialization` et `NSPropertyListSerialization` fonctionnent tous deux sous GNUstep ; notez que `+isValidJSONObject:` y accepte davantage que du JSON strict.
+Ne vous fiez pas au texte exact de `-description` : il diffère entre les deux Foundation, en particulier pour les collections. Ne comparez pas non plus du JSON sérialisé sous forme de chaînes : GNUstep écrit `{"a": 1}` là où Apple écrit `{"a":1}`. Analysez-le et comparez les objets. `NSJSONSerialization` et `NSPropertyListSerialization` fonctionnent tous deux sous GNUstep ; notez que `+isValidJSONObject:` y accepte davantage que du JSON strict. Le `NSJSONSerialization` de GNUstep échappe aussi toutes les barres obliques (`"\/posts"`) sans option pour l’en empêcher ; `[ctx.response json:]` retire ces barres obliques inverses, si bien que les chemins et URL des réponses JSON de Kamo s’écrivent `"/posts"` sur les deux plateformes.
 
 ## Particularités de GNUstep
 

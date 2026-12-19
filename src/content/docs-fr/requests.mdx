@@ -23,11 +23,14 @@ Une requête est analysée une seule fois et ne change plus ensuite, sauf sa `me
 // GET /posts/caf%C3%A9?page=2 HTTP/1.1
 request.method;        // "GET" (toujours en majuscules)
 request.path;          // "/posts/café" (décodé, commence par "/", sans query string)
+request.rawPath;       // "/posts/caf%C3%A9" (toujours encodé, sans query string)
 request.target;        // "/posts/caf%C3%A9?page=2" (brut, tel qu’envoyé)
 request.queryString;   // "page=2" (brut, sans le "?", chaîne vide s’il n’y en a pas)
 request.httpVersion;   // "HTTP/1.1"
 request.host;          // valeur de l’en-tête Host, par ex. "blog.example.com"
 ```
+
+Le routeur compare `rawPath`, pas `path` : il le découpe d’abord sur `/` puis décode chaque segment, si bien qu’une barre oblique encodée (`%2F`) reste dans son paramètre (voir [paramètres de route](/fr/docs/routing#route-parameters)). Le logger de requêtes et le journal d’erreurs affichent aussi `rawPath`, car un chemin décodé peut contenir un saut de ligne.
 
 `method` tient compte du [method spoofing](/fr/docs/middleware#method-spoofing) : un formulaire `POST` avec `_method=DELETE` apparaît comme `DELETE` une fois le middleware passé. Les paramètres de route ne sont pas sur la requête mais sur le contexte : `[ctx param:@"id"]` (voir [routage](/fr/docs/routing#route-parameters)).
 
@@ -76,7 +79,7 @@ NSDictionary *data = [ctx.request only:@[@"title", @"body"]];
 NSDictionary *rest = [ctx.request except:@[@"_csrf", @"_method"]];
 ```
 
-`only:` accepte des chemins pointés et les garde comme clés à plat dans le résultat : `[request only:@[@"user.name"]]` donne `@{@"user.name": @"Jo"}`. `except:` ne fonctionne que sur les clés de premier niveau. Les clés manquantes sont simplement omises.
+Les deux acceptent des chemins pointés. `only:` les garde comme clés à plat dans le résultat : `[request only:@[@"user.name"]]` donne `@{@"user.name": @"Jo"}`. `except:` retire la valeur imbriquée et garde le reste de la structure : avec `{"user": {"name": "Jo", "password": "secret"}}`, `[request except:@[@"user.password"]]` donne `@{@"user": @{@"name": @"Jo"}}`. Les indices de tableau fonctionnent aussi (`items.0`). Une clé qui contient vraiment un point est retirée telle quelle. Les clés manquantes sont simplement omises, et les saisies de la requête elles-mêmes ne sont jamais modifiées.
 
 <Callout type="tip">Pour tout ce qu’un utilisateur envoie, préférez la [validation](/fr/docs/validation) : `[ctx validate:schema]` ne renvoie que les champs déclarés, nettoyés, convertis et vérifiés, et répond avec des erreurs s’ils sont invalides.</Callout>
 
@@ -162,11 +165,13 @@ if (ctx.request.bodyParseError) {
 }
 ```
 
+Les corps JSON et property list XML imbriqués sur plus de 256 niveaux de tableaux ou d’objets sont refusés de la même façon, avant d’être décodés : `parsedBody` vaut `nil` et `bodyParseError` (domaine `KamoHTTP`, code 400) indique `Request body is nested too deeply`. Kamo ne répond pas à votre place : la requête continue avec des saisies vides, et une vérification comme celle ci-dessus la transforme en 400. Cette limite existe parce que les parseurs récursifs de GNUstep feraient déborder la pile sur quelques centaines de kilo-octets de `[[[[...` et planteraient tout le serveur.
+
 Pour les autres types de contenu (XML, CSV, vérification de signature d’un webhook), lisez `body` et décodez-le vous-même.
 
 ### Limites de taille
 
-Le serveur rejette les corps de plus de 10 Mio avec `413 Payload Too Large`, et les en-têtes de requête de plus de 64 Kio avec `431`, avant même que votre code s’exécute. Une requête doit arriver entièrement en moins de 30 secondes, sinon elle reçoit `408`. Les envois en chunked et `Expect: 100-continue` sont pris en charge. Le corps entier est gardé en mémoire, fichiers envoyés compris.
+Le serveur rejette les corps de plus de 10 Mio avec `413 Payload Too Large`, et les en-têtes de requête de plus de 64 Kio avec `431`, avant même que votre code s’exécute. Une requête doit arriver entièrement en moins de 30 secondes, sinon elle reçoit `408`. Ces trois limites se changent avec `MAX_BODY_SIZE`, `MAX_HEADER_SIZE` et `READ_TIMEOUT` (voir [limites du serveur](/fr/docs/configuration#server-limits)). Les envois en chunked et `Expect: 100-continue` sont pris en charge. Le corps entier est gardé en mémoire, fichiers envoyés compris.
 
 ## Fichiers envoyés
 
@@ -202,13 +207,15 @@ Les fichiers envoyés dans un formulaire `multipart/form-data` sont disponibles 
 | Propriété | Contenu |
 |----------|---------|
 | `fieldName` | Le nom du champ de formulaire (`avatar`, `photos[]`). |
-| `filename` | Le nom de fichier du client, réduit à son dernier composant de chemin : `C:\pics\me.PNG` devient `me.PNG`. Peut valoir `nil`. |
+| `filename` | Le nom de fichier du client, nettoyé (voir plus bas) : `C:\pics\me.PNG` devient `me.PNG`. Peut valoir `nil`. |
 | `extensionName` | L’extension de `filename` en minuscules, sans le point (`png`) ; chaîne vide s’il n’y en a pas. |
 | `contentType` | Le type déclaré par le client (`image/png`). |
 | `data` | Le contenu du fichier, en `NSData`. |
 | `size` | `data.length`, en octets. |
 
-`moveToPath:error:` écrit le fichier de façon atomique et crée les répertoires manquants. Un chemin relatif est résolu par rapport au répertoire de travail courant : construisez donc des chemins absolus à partir de `ctx.app.rootPath`.
+`filename` est réduit à son dernier composant de chemin : il ne contient donc jamais `/` ni `\`. Il est aussi coupé au premier caractère NUL, comme le lirait le système de fichiers (`evil.php\0.jpg` devient `evil.php`, et une vérification d’extension voit donc `php`), les caractères de contrôle sont retirés, et `.` ou `..` deviennent une chaîne vide.
+
+`moveToPath:error:` écrit le fichier de façon atomique et crée les répertoires manquants. Un chemin relatif est résolu par rapport au répertoire de travail courant : construisez donc des chemins absolus à partir de `ctx.app.rootPath`. Il renvoie `NO` avec une erreur, sans jamais lever d’exception, quand le fichier ne peut pas être écrit, y compris pour un chemin qui contient un caractère NUL.
 
 <Callout type="warning">`filename`, `extensionName` et `contentType` viennent du client et peuvent contenir n’importe quoi. N’utilisez jamais le nom d’origine comme chemin de stockage : générez votre propre nom, vérifiez l’extension par rapport à une liste autorisée, et gardez les fichiers envoyés hors des répertoires qui pourraient les exécuter ou les servir de façon inattendue.</Callout>
 

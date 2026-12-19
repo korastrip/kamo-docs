@@ -27,7 +27,7 @@ void KamoRegisterMiddleware(KamoApplication *app) {
 
 ### Classes de middleware
 
-Un middleware est n’importe quel objet qui adopte le protocole `KamoMiddleware`, qui ne contient qu’une méthode. Générez-en un avec la CLI :
+Un middleware est n’importe quel objet qui adopte le protocole `KamoMiddleware`, qui ne contient qu’une méthode obligatoire. Générez-en un avec la CLI :
 
 ```sh
 kamo make:middleware require_admin
@@ -53,6 +53,21 @@ Cette commande crée `app/Middleware/RequireAdminMiddleware.h` et `.m` et affich
 ```
 
 `KamoAbort` lève une exception que l’application transforme en réponse 403 : le code qui suit ne s’exécute jamais. Vous pouvez aussi écrire la réponse vous-même et revenir sans appeler `next()`, comme le montre [court-circuiter la requête](#short-circuiting).
+
+Un middleware qui dépend de la configuration peut aussi implémenter la méthode facultative `prepareToServe:error:`. L’application l’appelle sur chaque middleware qu’elle connaît (globaux, nommés et de route) avant que le serveur commence à écouter. Renvoyez `NO` avec une erreur, et le serveur ne démarre pas : `serve` affiche `Cannot start the server on …:` suivi de votre erreur et se termine avec le statut 1, au lieu de faire échouer chaque requête plus tard. Le middleware de session s’en sert pour vérifier `APP_KEY` :
+
+```objc title="app/Middleware/BillingMiddleware.m"
+- (BOOL)prepareToServe:(KamoApplication *)application error:(NSError **)error {
+    if ([application.env get:@"STRIPE_SECRET"].length) return YES;
+    if (error) {
+        *error = [NSError errorWithDomain:@"Billing" code:1
+                                 userInfo:@{NSLocalizedDescriptionKey: @"STRIPE_SECRET is not set"}];
+    }
+    return NO;
+}
+```
+
+Les commandes comme `migration:run` ne l’appellent jamais : elles continuent donc de fonctionner sans ce réglage.
 
 ### Middlewares en block
 
@@ -189,7 +204,7 @@ L’ordre suit le principe de l’oignon : le premier middleware enregistré est
 2026-12-18T20:30:00Z INFO  GET /posts 200 1.2ms
 ```
 
-Enregistrez-le en premier pour que la durée couvre tout le pipeline. Les lignes passent par [KamoLogger](/fr/docs/errors#logging) : `LOG_LEVEL=warn` les fait donc taire.
+Le chemin est celui qu’a envoyé le client, toujours encodé, avec les caractères de contrôle écrits `\xNN` : une requête ne peut donc pas forger de lignes de log. Enregistrez-le en premier pour que la durée couvre tout le pipeline. Les lignes passent par [KamoLogger](/fr/docs/errors#logging) : `LOG_LEVEL=warn` les fait donc taire.
 
 ```objc
 [app use:[KamoRequestLoggerMiddleware new]];
@@ -210,6 +225,8 @@ Enregistrez-le en premier pour que la durée couvre tout le pipeline. Les lignes
 - Un répertoire sert son `index.html`, sauf si `serveIndexFiles` vaut `NO`.
 - Les réponses portent un en-tête `ETag` et un en-tête `Last-Modified`, et un `If-None-Match` correspondant reçoit une `304 Not Modified`.
 - Les chemins contenant `..`, les fichiers cachés (sauf `.well-known`) et les liens symboliques qui mènent hors du répertoire ne sont jamais servis.
+
+Un fichier servi termine la requête sans appeler `next()` : seuls les middlewares enregistrés avant lui s’appliquent donc aux fichiers statiques. C’est pourquoi les nouvelles applications enregistrent `KamoShieldMiddleware` en premier : les [en-têtes de sécurité](/fr/docs/csrf#security-headers) couvrent alors aussi `public/`.
 
 Deux propriétés modifient son comportement :
 
@@ -261,14 +278,18 @@ Pour une requête venant d’une origine autorisée, il définit `Access-Control
 | `allowedMethods` | `GET, HEAD, POST, PUT, PATCH, DELETE` | Envoyé dans les réponses de preflight. |
 | `allowedHeaders` | `nil` | `nil` renvoie tel quel l’`Access-Control-Request-Headers` du preflight. |
 | `exposedHeaders` | `nil` | Les en-têtes de réponse que le navigateur peut lire. |
-| `allowCredentials` | `NO` | Envoie `Access-Control-Allow-Credentials: true` et renvoie l’origine au lieu de `*`, comme l’exigent les navigateurs. |
+| `allowCredentials` | `NO` | Envoie `Access-Control-Allow-Credentials: true` et renvoie l’origine au lieu de `*`, comme l’exigent les navigateurs. Listez les origines exactes quand vous l’activez. |
 | `maxAge` | `86400` | Durée de mise en cache du preflight, en secondes ; `0` omet l’en-tête. |
+
+<Callout type="warning">
+Avec `allowCredentials` et `*` (ou `[KamoCORSMiddleware new]`), le middleware renvoie n’importe quelle origine qui le demande : n’importe quel site peut alors appeler votre API avec les cookies de vos visiteurs et lire les réponses. Donnez à `initWithAllowedOrigins:` les origines exactes de vos front-ends dès que les credentials sont autorisés.
+</Callout>
 
 Enregistrez CORS comme middleware global. Les requêtes de preflight utilisent `OPTIONS`, que vos routes n’acceptent généralement pas : en middleware de route, il ne les verrait jamais, car le routeur répondrait 405 avant lui.
 
 ### Middlewares de sécurité
 
-KamoSecurity fournit les middlewares de sessions, de protection CSRF, d’en-têtes de sécurité et d’authentification. Ils sont globaux, sauf les deux derniers, enregistrés par nom :
+KamoSecurity fournit les middlewares de sessions, de protection CSRF, d’en-têtes de sécurité, d’authentification et de limitation de débit. Les quatre premiers sont globaux ; les autres sont en général enregistrés par nom :
 
 | Middleware | Rôle |
 |------------|---------|
@@ -278,8 +299,9 @@ KamoSecurity fournit les middlewares de sessions, de protection CSRF, d’en-tê
 | `KamoAuthMiddleware` | Place l’utilisateur courant dans `ctx.auth`, à partir de la session ou d’un bearer token. Voir [authentification](/fr/docs/authentication). |
 | `KamoRequireAuthMiddleware` | Généralement nommé `auth` : redirige les visiteurs non connectés vers `/login`, ou répond 401 aux clients d’API. |
 | `KamoGuestMiddleware` | Généralement nommé `guest` : renvoie les utilisateurs connectés hors des pages de connexion et d’inscription. |
+| `KamoThrottleMiddleware` | Renvoyé par `[KamoLimiter define:block:]`, souvent nommé `throttle` : répond 429 dès qu’un client dépasse sa limite. Voir [limitation de débit](/fr/docs/rate-limiting). |
 
-Leur ordre compte : la session doit passer avant CSRF et l’authentification, et le middleware d’authentification global avant les middlewares nommés `auth` et `guest`.
+Leur ordre compte : le shield avant le middleware des fichiers statiques, la session avant CSRF et l’authentification, et le middleware d’authentification global avant les middlewares nommés `auth` et `guest`, ainsi qu’avant un throttle dont la clé utilise `ctx.auth.user`.
 
 ## Un kernel complet
 
@@ -292,9 +314,9 @@ Voici le kernel que génère `kamo new`. C’est une bonne base pour une applica
 void KamoRegisterMiddleware(KamoApplication *app) {
     // Middlewares globaux, exécutés dans cet ordre pour chaque requête.
     [app use:[KamoRequestLoggerMiddleware new]];
+    [app use:[KamoShieldMiddleware middleware]];                         // en-têtes de sécurité, fichiers statiques compris
     [app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];  // public/
     [app use:[KamoMethodSpoofingMiddleware new]];                        // <input name="_method" value="DELETE">
-    [app use:[KamoShieldMiddleware middleware]];                         // en-têtes de sécurité
     [app use:[KamoSessionMiddleware middleware]];                        // ctx.session (SESSION_DRIVER)
     [app use:[KamoCSRFMiddleware middleware]];                           // les formulaires ont besoin de {{ csrfField }}
 

@@ -179,7 +179,7 @@ Avec le `Dockerfile` généré, lancez un conteneur ponctuel qui partage le volu
 docker run --rm --env-file .env.production -v blog-data:/data blog /app/blog migration:run
 ```
 
-Quand `KAMO_ENV` vaut `production`, les commandes destructrices `migration:rollback`, `migration:reset` et `migration:fresh` refusent de s’exécuter sans `--force` :
+Quand `KAMO_ENV` vaut `production`, les commandes destructrices `migration:rollback`, `migration:reset` et `migration:fresh` refusent de s’exécuter sans `--force` (tout comme [`db:seed`](/fr/docs/seeding#seeding-in-production)) :
 
 ```sh
 ./build/release/blog migration:rollback --force
@@ -241,7 +241,7 @@ Chaque méthode ajoute une colonne et renvoie un `KamoColumnBuilder` sur lequel 
 | Méthode | Type SQL | Remarques |
 |---|---|---|
 | `increments:` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Clé primaire auto-incrémentée. Alias du `rowid` de SQLite. |
-| `bigIncrements:` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Identique à `increments:` : les entiers SQLite font toujours 64 bits. |
+| `bigIncrements:` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Le même SQL que `increments:`, seule forme qu’accepte SQLite pour un `rowid` auto-incrémenté, qui fait déjà 64 bits. Le `type` du column builder vaut `BIGINT`, pour le code qui lit le type déclaré. |
 | `string:` | `VARCHAR(255)` | |
 | `string:length:` | `VARCHAR(n)` | SQLite n’impose pas la longueur ; validez plutôt les données en entrée. |
 | `text:` | `TEXT` | |

@@ -66,7 +66,7 @@ Dans les tests, baissez-le, soit sur le hasher partagé, soit avec un hasher dé
 KamoHash *fast = [[KamoHash alloc] initWithIterations:1000];
 ```
 
-Aucun minimum n’est imposé : veillez à ce qu’un réglage de test n’arrive jamais en production.
+Aucun minimum n’est imposé : veillez à ce qu’un réglage de test n’arrive jamais en production. Le maximum est `KamoHashMaxIterations` (10 000 000), le coût le plus élevé qu’accepte la vérification : une valeur plus haute de `iterations` ou de `HASH_ITERATIONS` est ramenée à ce maximum (la variable avec un avertissement dans le log), si bien que le hacheur n’écrit jamais un haché qu’il refuserait.
 
 ### Mettre à niveau les anciens hachés
 
@@ -96,12 +96,12 @@ APP_KEY=base64:J2v8m4yL0VZt7uY2n1aQ6cX0bR9sE3kP5wD8fH1jK4o=
 kamo key:generate   # écrit une nouvelle APP_KEY dans .env
 ```
 
-Une clé définie mais trop courte lève une exception à sa première utilisation. Quand `APP_KEY` est absente :
+Une clé définie mais invalide (trop courte, base64 incorrect) lève une exception à sa première utilisation. Quand `APP_KEY` est absente :
 
-- en production, une exception est levée : chaque requête qui passe par le middleware de session répond 500 (dans une application générée, toutes les requêtes sauf les fichiers de `public/`), et le log vous dit de lancer `kamo key:generate` ;
+- en production, une exception est levée ;
 - en développement et en test, Kamo journalise un avertissement et utilise une clé temporaire aléatoire : les sessions et les valeurs chiffrées ne survivent donc pas à un redémarrage.
 
-Les commandes qui ne servent jamais de HTTP, comme `migration:run`, fonctionnent sans clé.
+Le middleware de session vérifie la clé avant que le serveur commence à écouter. Une clé absente en production, ou invalide dans n’importe quel environnement, fait donc afficher à `serve` `Cannot start the server on …` avec la raison, puis le fait terminer avec le statut 1, au lieu de démarrer un serveur qui répond 500 à chaque requête. Les commandes qui ne servent jamais de HTTP, comme `migration:run`, fonctionnent sans clé.
 
 <Callout type="warning">
 Traitez `APP_KEY` comme un mot de passe : gardez-la hors du gestionnaire de versions et utilisez-en une différente par environnement. La changer déconnecte tout le monde et rend illisible toute valeur chiffrée ou signée avec l’ancienne clé.

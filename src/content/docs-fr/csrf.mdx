@@ -22,7 +22,14 @@ Cette page présente aussi `KamoShieldMiddleware`, qui ajoute des en-têtes de s
 
 Les requêtes `GET`, `HEAD` et `OPTIONS` ne sont jamais vérifiées : raison de plus pour ne jamais modifier de données dans un handler `GET`.
 
-Le jeton reste le même pendant toute la durée de vie de la session : plusieurs onglets et le bouton Retour continuent donc de fonctionner.
+Le jeton reste le même pendant la durée de vie de la session : plusieurs onglets et le bouton Retour continuent donc de fonctionner. Il ne change qu’avec l’id de session : `[ctx.auth login:]` et `[ctx.auth logout]` régénèrent les deux, si bien qu’un jeton vu avant la connexion ne sert plus à rien ensuite. Si vous appelez vous-même `[ctx.session regenerate]`, appelez `KamoCSRFRegenerateToken(ctx)` juste après :
+
+```objc
+[ctx.session regenerate];
+KamoCSRFRegenerateToken(ctx);   // nouveau jeton, et csrfToken / csrfField mis à jour pour les vues de cette requête
+```
+
+Les formulaires affichés avant une connexion ou une déconnexion (dans un autre onglet, par exemple) portent l’ancien jeton et reçoivent une 403 une fois soumis : rechargez la page pour en obtenir un nouveau.
 
 ## Mise en place
 
@@ -123,9 +130,25 @@ csrf.exceptPaths = @[@"/webhooks/stripe", @"/api/*"];
 
 Une entrée est soit un chemin exact, soit un préfixe terminé par `*`. `/api/*` correspond à `/api` et à tout ce qui se trouve sous `/api/`. Les routes exclues doivent authentifier leurs appelants autrement, par exemple en vérifiant une signature pour les webhooks.
 
+Les chemins sont comparés tels que le routeur les voit : découpés sur `/` avant le décodage des `%`, les barres obliques répétées étant ignorées. `//api//things` et `/%61pi/things` mènent aux mêmes routes que `/api/things` : ils sont donc exclus eux aussi, alors que `/api%2Fx/account`, dont le premier segment est `api/x`, n’est pas sous `/api/*` et il est vérifié.
+
 <Callout type="warning">
 Exclure un chemin retire aussi la protection CSRF pour les navigateurs qui l’appellent avec le cookie de session. Si vous excluez `/api/*`, assurez-vous que ces routes n’acceptent que des [jetons Bearer](/fr/docs/authentication#api-tokens), par exemple avec un `KamoRequireAuthMiddleware` dont `guards` vaut `@[KamoAuthGuardToken]`. L’attribut `SameSite=Lax` du cookie de session bloque les requêtes `POST` intersites dans les navigateurs actuels, mais il ne doit pas être votre seule ligne de défense.
 </Callout>
+
+Le middleware `auth` simple accepte le cookie de session : il ne suffit donc pas sur un chemin exclu. Un formulaire caché sur un autre site pourrait y poster avec le cookie d’un visiteur connecté, et aucune vérification CSRF ne l’arrêterait. Enregistrez une variante limitée aux jetons pour l’API, comme le fait le blog d’exemple :
+
+```objc title="start/kernel.m"
+KamoCSRFMiddleware *csrf = [KamoCSRFMiddleware middleware];
+csrf.exceptPaths = @[@"/api/*"];
+[app use:csrf];
+
+KamoRequireAuthMiddleware *apiAuth = [KamoRequireAuthMiddleware middleware];
+apiAuth.guards = @[KamoAuthGuardToken];   // jeton Bearer uniquement, jamais le cookie de session
+[app registerMiddleware:apiAuth named:@"api.auth"];
+```
+
+Protégez ensuite chaque route `/api` qui modifie des données avec `api.auth` plutôt qu’avec `auth`. Un formulaire forgé ne porte aucun jeton Bearer et il est refusé (voir [routes réservées aux jetons](/fr/docs/authentication#token-only-routes)).
 
 ### Requêtes avec un jeton Bearer
 
@@ -139,17 +162,23 @@ csrf.fieldName = @"_token";          // par défaut @"_csrf"
 csrf.headerName = @"X-XSRF-Token";   // par défaut @"X-CSRF-Token"
 ```
 
+La variable `csrfField` suit `fieldName` : avec les réglages ci-dessus, `{{ csrfField }}` produit `<input type="hidden" name="_token" value="...">`. Pour construire le même champ dans le code, utilisez `[[KamoCSRFField alloc] initWithToken:token fieldName:@"_token"]`.
+
 <Callout type="warning">
-`csrfField` et `csrfField()` produisent toujours un champ nommé `_csrf`. Si vous changez `fieldName`, écrivez vous-même le champ caché avec `csrfToken`.
+Le helper `csrfField()` produit toujours un champ nommé `_csrf`. Si vous changez `fieldName`, affichez plutôt la variable `csrfField`.
 </Callout>
 
 ## En-têtes de sécurité
 
-`KamoShieldMiddleware` ajoute quelques en-têtes de réponse qui comblent des failles courantes. Enregistrez-le tôt, comme le font les nouvelles applications :
+`KamoShieldMiddleware` ajoute quelques en-têtes de réponse qui comblent des failles courantes. Enregistrez-le tôt, avant le middleware des fichiers statiques, comme le font les nouvelles applications :
 
 ```objc title="start/kernel.m"
+[app use:[KamoRequestLoggerMiddleware new]];
 [app use:[KamoShieldMiddleware middleware]];
+[app use:[KamoStaticFilesMiddleware middlewareForApplication:app]];
 ```
+
+Le middleware des fichiers statiques répond sans appeler `next()` : seuls les middlewares enregistrés avant lui s’appliquent aux fichiers de `public/`. Enregistré après lui, le shield laisse vos fichiers statiques (pages HTML comprises) sans ces en-têtes. Les applications créées avant que cet ordre devienne celui par défaut doivent remonter la ligne.
 
 Par défaut, il envoie :
 

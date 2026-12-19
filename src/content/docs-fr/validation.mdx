@@ -164,7 +164,7 @@ Chaque règle a un nom, indiqué entre crochets ci-dessous. Il apparaît dans le
 | `.escape` | Échappe `& < > " '` pour le HTML. |
 | `.minLength(n)` [minLength], `.maxLength(n)` [maxLength], `.fixedLength(n)` [fixedLength] | Longueur en caractères tels que perçus par l’utilisateur, pas en unités UTF-16 : un emoji compte pour un. |
 | `.email` [email] | Une adresse email. |
-| `.url` [url] | Une URL absolue avec un schéma et un hôte (`http`, `https`, `ftp`...). |
+| `.url` [url] | Une URL absolue avec un hôte et un schéma `http`, `https`, `ftp` ou `ftps`, quelle que soit la casse. Les autres schémas (`javascript:`, `data:`, `mailto:`...) sont refusés : une valeur acceptée ne peut donc pas exécuter de script quand elle sert de `href` à un lien. |
 | `.uuid` [uuid] | Un UUID. |
 | `.alpha` [alpha], `.alphaNumeric` [alphaNumeric] | Uniquement des lettres Unicode, ou des lettres et des chiffres. |
 | `.regex(@"pattern")` [regex] | Une expression régulière ICU qui doit correspondre **quelque part** dans la chaîne. Ancrez-la avec `^...$` pour couvrir toute la valeur. |

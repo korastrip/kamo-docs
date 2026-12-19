@@ -121,7 +121,7 @@ Un segment qui commence par `:` capture cette partie du chemin. Lisez-la avec `[
 }];
 ```
 
-Les paramètres sont toujours des `NSString`. Ils proviennent de `request.path`, déjà décodé (percent-decoding) : `/tags/caf%C3%A9` donne `café`. Un paramètre correspond à exactement un segment : `:id` ne contient jamais de `/`.
+Les paramètres sont toujours des `NSString`, décodés (percent-decoding) : `/tags/caf%C3%A9` donne `café`. Un paramètre correspond à exactement un segment. Le routeur découpe le chemin brut (`request.rawPath`) sur `/` avant de décoder chaque segment, si bien qu’une barre oblique encodée reste dans son paramètre : `/files/a%2Fb` correspond à `/files/:name` avec `name` valant `a/b`, alors que `/files/a/b` n’y correspond pas du tout.
 
 ### Paramètres optionnels
 
@@ -227,7 +227,7 @@ NSString *url = [ctx urlFor:@"posts.show" params:@{@"id": post.id}];   // "/post
 Comment les paramètres sont utilisés :
 
 - Les valeurs sont converties en chaînes (`NSNumber` fonctionne) et encodées (percent-encoding) : `@{@"id": @"a b/c"}` donne `/posts/a%20b%2Fc`.
-- Les paramètres absents du motif vont dans la query string, avec les clés triées : `[router urlFor:@"posts.index" params:@{@"page": @2, @"q": @"kamo"}]` donne `/posts?page=2&q=kamo`.
+- Les paramètres absents du motif vont dans la query string, avec les clés triées : `[router urlFor:@"posts.index" params:@{@"page": @2, @"q": @"kamo"}]` donne `/posts?page=2&q=kamo`. Seuls les segments `:param` et `*` prennent des valeurs : une clé qui porte le nom d’un segment statique va aussi dans la query string, donc `@{@"id": @1, @"posts": @"x"}` sur `/posts/:id` donne `/posts/1?posts=x`.
 - Un paramètre optionnel manquant (ou `nil`, `NSNull`, une chaîne vide) est omis.
 - Un wildcard accepte une chaîne (`@"guides/intro"`) ou un tableau de segments (`@[@"guides", @"intro"]`) ; chaque segment est encodé séparément.
 
@@ -411,6 +411,11 @@ NSArray<KamoRoute *> *all = router.routes;                                  // o
 BOOL notAllowed = NO;
 KamoRouteMatch *match = [router match:@"GET" path:@"/posts/7" methodNotAllowed:&notAllowed];
 match.params;       // @{@"id": @"7"}
+
+KamoRouteMatch *file = [router match:@"GET" rawPath:@"/files/a%2Fb" methodNotAllowed:NULL];   // ce qu’appelle l’application : le chemin encore encodé
+file.params;        // @{@"name": @"a/b"} with a /files/:name route
 ```
+
+`match:path:` et `allowedMethodsForPath:` prennent un chemin déjà décodé : une barre oblique encodée y est donc perdue. L’application utilise `match:rawPath:methodNotAllowed:` et `allowedMethodsForRawPath:` avec `request.rawPath`.
 
 Dans un handler, `ctx.route` est la route trouvée. Elle vaut `nil` pendant l’exécution des middlewares globaux, avant le routage, et en cas de 404.

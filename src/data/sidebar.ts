@@ -39,6 +39,7 @@ const sections: { title: Label; items: { slug: string; label: Label }[] }[] = [
       { slug: 'sessions', label: { en: 'Sessions', fr: 'Sessions' } },
       { slug: 'authentication', label: { en: 'Authentication', fr: 'Authentification' } },
       { slug: 'csrf', label: { en: 'CSRF Protection', fr: 'Protection CSRF' } },
+      { slug: 'rate-limiting', label: { en: 'Rate Limiting', fr: 'Limitation de débit' } },
       { slug: 'hashing-encryption', label: { en: 'Hashing & Encryption', fr: 'Hachage et chiffrement' } },
       { slug: 'validation', label: { en: 'Validation', fr: 'Validation' } },
     ],

@@ -44,10 +44,11 @@ PASSWORD='p@ss#word\n'             # single quotes: taken literally
 ```
 
 - One `KEY=value` per line. Blank lines and lines starting with `#` are ignored.
-- Unquoted values are trimmed, and an inline comment starts at a space or tab followed by `#`.
+- Unquoted values are trimmed, and an inline comment starts at a space or tab followed by `#`. `KEY= # note` is therefore an empty value, not `# note`.
 - Double-quoted values understand `\n`, `\t`, `\r`, `\"` and `\\`; a `#` inside them is part of the value.
 - Single-quoted values are taken as is, backslashes included.
 - There is no variable interpolation: `${HOME}` stays the literal text `${HOME}`.
+- Windows (CRLF) line endings are accepted, and `kamo key:generate` keeps them when it rewrites the file.
 
 ### Precedence
 
@@ -84,14 +85,42 @@ These are all the variables Kamo itself reads. The defaults apply when a variabl
 | `SESSION_FILE_PATH` | `<cwd>/tmp/sessions` | The directory of the `file` session driver. `<cwd>` is the directory the application was started from. |
 | `SESSION_MAX_AGE` | `7200` | Session lifetime in seconds since the last write, also the cookie's `Max-Age`. |
 | `SESSION_COOKIE_SECURE` | `true` in production, else `false` | Whether the session cookie gets the `Secure` flag (sent over HTTPS only). |
-| `HASH_ITERATIONS` | `600000` | The PBKDF2 cost used to hash passwords. |
+| `HASH_ITERATIONS` | `600000` | The PBKDF2 cost used to hash passwords, at most `10000000`. |
+| `MAX_BODY_SIZE` | `10485760` (10 MiB) | The largest request body, in bytes. See [server limits](#server-limits). |
+| `MAX_HEADER_SIZE` | `65536` (64 KiB) | The largest request line plus headers, in bytes. |
+| `KEEP_ALIVE_TIMEOUT` | `5` | Seconds an idle keep-alive connection stays open. |
+| `READ_TIMEOUT` | `30` | Seconds a client has to send a request once it has started. |
 
 A few notes on when they are read:
 
-- `HOST` and `PORT` are read when the server starts. `kamo serve --host` and `--port` (or `./blog serve --host … --port …`) take precedence over them.
+- `HOST` and `PORT` are read when the server starts, and the four server limits when the application is created. `kamo serve --host` and `--port` (or `./blog serve --host … --port …`) take precedence over them.
 - `LOG_LEVEL` and `HASH_ITERATIONS` are read once, the first time the logger or the password hasher is used.
 - `DB_PATH` is read the first time the database is used, not at boot, so commands that never touch the database don't create the file.
 - The `SESSION_*` variables are covered in detail on the [sessions](/docs/sessions) page, and `HASH_ITERATIONS` on the [hashing and encryption](/docs/hashing-encryption) page.
+
+### Server limits
+
+The server protects itself from clients that send too much or too slowly. Each limit has a variable and a matching `KamoApplication` property:
+
+| Variable | Property | Default | When exceeded |
+|---|---|---|---|
+| `MAX_BODY_SIZE` | `app.maxBodySize` | `10485760` bytes (10 MiB) | `413 Payload Too Large` |
+| `MAX_HEADER_SIZE` | `app.maxHeaderSize` | `65536` bytes (64 KiB), request line and headers | `431 Request Header Fields Too Large` |
+| `KEEP_ALIVE_TIMEOUT` | `app.keepAliveTimeout` | `5` seconds | The idle connection is closed. |
+| `READ_TIMEOUT` | `app.readTimeout` | `30` seconds to receive a request once it has started | `408 Request Timeout` |
+
+The variables are read when the application is created; a missing, zero or negative value gives the default. The properties start from those values and are handed to the server when it starts, so set them in `main.m`, before `serve`:
+
+```objc title="main.m"
+return KamoApplicationMain(argc, argv, ^(KamoApplication *app) {
+    app.maxBodySize = 50 * 1024 * 1024;   // 50 MiB for video uploads
+    app.readTimeout = 120;
+    KamoRegisterMiddleware(app);
+    KamoRegisterRoutes(app.router);
+});
+```
+
+The whole body is held in memory, so keep `MAX_BODY_SIZE` in line with the memory of your server. A reverse proxy in front usually has limits of its own (`client_max_body_size` in nginx, for example): raise both.
 
 The `kamo` CLI and application commands also honor `NO_COLOR` (no colors) and `FORCE_COLOR` (colors even when the output is not a terminal). See [colors and environment variables](/docs/cli#colors-and-environment-variables) for those and the other variables the CLI reads, such as `KAMO_BUILD`.
 
@@ -110,9 +139,9 @@ Any other value (`staging`, say) is accepted, but it is neither production nor d
 Setting `KAMO_ENV=production` changes these defaults:
 
 - `APP_DEBUG` defaults to `false`: error pages show no exception details and templates are compiled once and cached.
-- `APP_KEY` is required. Without it, every request that goes through the session middleware answers 500 and the log says why. See [missing and changed keys](#missing-and-changed-keys).
+- `APP_KEY` is required. Without it, the server refuses to start. See [missing and changed keys](#missing-and-changed-keys).
 - `SESSION_COOKIE_SECURE` defaults to `true`, so the browser only sends the session cookie over HTTPS.
-- The destructive database commands (`migration:rollback`, `migration:reset` and `migration:fresh`) refuse to run unless you pass `--force`.
+- The destructive database commands (`migration:rollback`, `migration:reset` and `migration:fresh`) and `db:seed` refuse to run unless you pass `--force`.
 - The `WelcomePage` that `kamo new` generates links `/css/tailwind.css` instead of loading Tailwind from its CDN.
 
 <Callout type="warning">Because of the `Secure` cookie, a production build served over plain HTTP (for example on `http://localhost` while you try it out) cannot keep anyone logged in, and forms fail the CSRF check. Put it behind HTTPS, or set `SESSION_COOKIE_SECURE=false` for that local test only.</Callout>
@@ -278,6 +307,12 @@ kamo key:generate --show
 
 In development and test, a missing `APP_KEY` logs a warning and Kamo uses a random key that lives as long as the process. Everything works, but sessions don't survive a restart, so you are logged out every time `kamo serve --watch` rebuilds.
 
-In production, a missing key is an error. Commands such as `migration:run` still work, because nothing encrypts anything there, and the server starts. The key is read on the first request: from then on, every request that goes through the session middleware answers 500 and the log explains that `APP_KEY` is not set. In an application generated by `kamo new` the session middleware is global, so that is every request except the files of `public/`, which the static files middleware serves before it.
+In production, a missing key is an error. Commands such as `migration:run` still work, because nothing encrypts anything there, but the server refuses to start: before it listens, the session middleware checks the key, and `serve` prints the reason and exits with status 1.
+
+```text
+  ERROR  Cannot start the server on 0.0.0.0:3333: APP_KEY is not set. Sessions, CSRF tokens and encryption need it in production: run `kamo key:generate` and set APP_KEY in the environment.
+```
+
+The same check stops a key that is set but invalid (too short, or bad base64), in every environment. A process manager such as systemd then reports a failed start right away, instead of a server that answers 500 to every request.
 
 <Callout type="warning">Keep the same `APP_KEY` across deployments and on every server of the same application. Changing it invalidates every session cookie and CSRF token (everyone is logged out), and anything you encrypted with the old key can no longer be decrypted.</Callout>

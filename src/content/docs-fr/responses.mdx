@@ -137,7 +137,7 @@ Chaque helper définit le corps et son `Content-Type`, en remplaçant tout corps
 - les clés de dictionnaire qui ne sont pas des chaînes sont converties avec `-description` ;
 - les scalaires de premier niveau sont acceptés : `[res json:@42]` envoie `42`.
 
-Ne comparez pas des chaînes JSON brutes dans vos tests : la Foundation d’Apple écrit `{"a":1}` et GNUstep écrit `{"a": 1}`. Analysez le corps et comparez des objets.
+Les barres obliques ne sont pas échappées, sur les deux plateformes : `{"url":"/posts/12"}`, et non `"\/posts\/12"`. Ne comparez pas pour autant des chaînes JSON brutes dans vos tests : la Foundation d’Apple écrit `{"a":1}` et GNUstep écrit `{"a": 1}`. Analysez le corps et comparez des objets.
 
 ### Property lists
 
@@ -147,7 +147,14 @@ Les valeurs renvoyées et `negotiate:` ne choisissent une property list que si `
 
 ### Types de média JSON personnalisés
 
-`json:` définit toujours `application/json; charset=utf-8`. Pour utiliser un autre type de média, définissez-le après :
+`json:` définit `application/json; charset=utf-8`, sauf si la réponse a déjà un type de média JSON : `application/json` (avec ou sans paramètres) ou tout type qui se termine par `+json`. Définissez ce type avant `json:` et il est conservé :
+
+```objc
+[ctx.response header:@"Content-Type" value:@"application/problem+json"];
+[ctx.response json:problem];   // toujours application/problem+json
+```
+
+Tout autre `Content-Type` défini avant (`text/plain`…) est remplacé. Définir le type après `json:` fonctionne aussi :
 
 ```objc
 [ctx.response json:document];
@@ -160,12 +167,17 @@ Les valeurs renvoyées et `negotiate:` ne choisissent une property list que si `
 [ctx.response redirect:@"/login"];                 // 302 Found
 [ctx.response redirect:@"/posts/12" status:301];   // statut explicite
 [ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];   // 302 vers une route nommée
-[ctx.response back:@"/posts"];                     // vers le Referer, ou l’URL de repli
+[ctx.response back:@"/posts"];                     // vers le Referer s’il pointe vers ce site, sinon l’URL de repli
 ```
 
 `redirect:` utilise `302`, sauf si un statut 3xx était déjà défini : `[[ctx.response status:303] redirect:@"/"]` envoie donc une `303 See Other`. Les redirections effacent tout corps ou fichier.
 
-`back:` lit l’en-tête `Referer`, que le navigateur envoie avec les soumissions de formulaire, et y redirige ; sans lui, il utilise l’URL de repli. C’est ainsi qu’un formulaire en échec revient en général au formulaire. Le referer est utilisé tel qu’il a été envoyé : préférez une route nommée pour les redirections qui doivent rester sur votre site.
+`back:` lit l’en-tête `Referer`, que le navigateur envoie avec les soumissions de formulaire, et y redirige. C’est ainsi qu’un formulaire en échec revient en général au formulaire. Comme l’en-tête vient du client, il n’est suivi que s’il pointe vers votre propre site :
+
+- un chemin comme `/posts/12/edit` est suivi, mais pas `//evil.example` ni `/\evil.example`, que les navigateurs lisent comme un autre hôte ;
+- une URL `http` ou `https` est suivie quand son hôte et son port correspondent à l’en-tête `Host` de la requête (les ports par défaut `80` et `443` sont ignorés) et qu’elle n’a pas de partie `user@`.
+
+Tout le reste, ou l’absence de `Referer`, redirige vers l’URL de repli, ou vers `/` si elle est vide. Un lien piégé ne peut donc pas se servir de `back:` pour envoyer vos utilisateurs vers un autre site.
 
 Pour afficher un message sur la page de destination, mettez-le d’abord en flash dans la [session](/fr/docs/sessions) :
 

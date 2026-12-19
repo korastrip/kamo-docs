@@ -137,7 +137,7 @@ Each helper sets the body and its `Content-Type`, replacing any body set before.
 - dictionary keys that are not strings are converted with `-description`;
 - top-level scalars are allowed: `[res json:@42]` sends `42`.
 
-Don't compare raw JSON strings in tests: Apple's Foundation writes `{"a":1}` and GNUstep writes `{"a": 1}`. Parse the body and compare objects.
+Slashes are not escaped, on either platform: `{"url":"/posts/12"}`, not `"\/posts\/12"`. Don't compare raw JSON strings in tests all the same: Apple's Foundation writes `{"a":1}` and GNUstep writes `{"a": 1}`. Parse the body and compare objects.
 
 ### Property lists
 
@@ -147,7 +147,14 @@ Return values and `negotiate:` choose a property list only when the request's `w
 
 ### Custom JSON media types
 
-`json:` always sets `application/json; charset=utf-8`. To use another media type, set it after:
+`json:` sets `application/json; charset=utf-8`, unless the response already has a JSON media type: `application/json` (with any parameters) or any type ending in `+json`. Set that type before `json:` and it is kept:
+
+```objc
+[ctx.response header:@"Content-Type" value:@"application/problem+json"];
+[ctx.response json:problem];   // still application/problem+json
+```
+
+Any other `Content-Type` set before (`text/plain`...) is replaced. Setting the type after `json:` works too:
 
 ```objc
 [ctx.response json:document];
@@ -160,12 +167,17 @@ Return values and `negotiate:` choose a property list only when the request's `w
 [ctx.response redirect:@"/login"];                 // 302 Found
 [ctx.response redirect:@"/posts/12" status:301];   // explicit status
 [ctx redirectToRoute:@"posts.show" params:@{@"id": post.id}];   // 302 to a named route
-[ctx.response back:@"/posts"];                     // to the Referer, or the fallback
+[ctx.response back:@"/posts"];                     // to the Referer if it is this site, else the fallback
 ```
 
 `redirect:` uses `302` unless a 3xx status was already set, so `[[ctx.response status:303] redirect:@"/"]` sends a `303 See Other`. Redirects clear any body or file.
 
-`back:` reads the `Referer` header, which the browser sends with form submissions, and redirects there; without it, it uses the fallback. It is how a failed form usually returns to the form. The referer is used as sent, so prefer a named route for redirects that must stay on your site.
+`back:` reads the `Referer` header, which the browser sends with form submissions, and redirects there. It is how a failed form usually returns to the form. Since the header comes from the client, it is only followed when it points to your own site:
+
+- a path such as `/posts/12/edit` is followed, but not `//evil.example` or `/\evil.example`, which browsers read as another host;
+- an `http` or `https` URL is followed when its host and port match the request's `Host` header (default ports `80` and `443` are ignored) and it has no `user@` part.
+
+Anything else, or no `Referer` at all, redirects to the fallback, or to `/` when the fallback is empty. A crafted link therefore cannot use `back:` to send your users to another site.
 
 To show a message on the page you redirect to, flash it to the [session](/docs/sessions) first:
 

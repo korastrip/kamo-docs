@@ -164,7 +164,7 @@ Each rule has a name, shown in brackets below. It is reported in errors and used
 | `.escape` | HTML-escapes `& < > " '`. |
 | `.minLength(n)` [minLength], `.maxLength(n)` [maxLength], `.fixedLength(n)` [fixedLength] | Length in user-perceived characters, not UTF-16 units: an emoji counts as one. |
 | `.email` [email] | An email address. |
-| `.url` [url] | An absolute URL with a scheme and a host (`http`, `https`, `ftp`...). |
+| `.url` [url] | An absolute URL with a host and an `http`, `https`, `ftp` or `ftps` scheme, in any case. Other schemes (`javascript:`, `data:`, `mailto:`...) are refused, so a value that passes cannot run a script when used as a link's `href`. |
 | `.uuid` [uuid] | A UUID. |
 | `.alpha` [alpha], `.alphaNumeric` [alphaNumeric] | Unicode letters only, or letters and digits. |
 | `.regex(@"pattern")` [regex] | An ICU regular expression that must match **somewhere** in the string. Anchor it with `^...$` to match the whole value. |

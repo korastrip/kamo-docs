@@ -162,7 +162,7 @@ The three generated routes show the three usual kinds of handlers: a controller 
 
 ### kernel.m
 
-`start/kernel.m` defines `KamoRegisterMiddleware`. The generated one registers, in this order: the request logger, static files from `public/`, method spoofing for HTML forms, security headers, sessions, CSRF protection and authentication, plus the named `auth` and `guest` middleware you can attach to routes. The order matters; the [middleware](/docs/middleware) page explains why.
+`start/kernel.m` defines `KamoRegisterMiddleware`. The generated one registers, in this order: the request logger, security headers, static files from `public/`, method spoofing for HTML forms, sessions, CSRF protection and authentication, plus the named `auth` and `guest` middleware you can attach to routes. The order matters; the [middleware](/docs/middleware) page explains why.
 
 ## The app directory
 

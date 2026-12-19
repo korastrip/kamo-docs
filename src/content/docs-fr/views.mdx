@@ -175,7 +175,7 @@ Les expressions ressemblent à du JavaScript.
 
 **Littéraux** : chaînes `'simples'` et `"doubles"` (avec les échappements `\n`, `\t`, `\\`, `\'`, `\"`, `\uXXXX`), nombres (`12`, `1.5`), `true`, `false`, `null` (ou `nil` et `undefined`), tableaux `[1, 2]` et dictionnaires `{ title: 'x', 'data-id': 3, post }`, où un `post` seul est un raccourci pour `post: post`.
 
-**Chemins** : `post.title`, `post.author.name`, `items[0]`, `user['name']`. `post?.title` est accepté et se comporte comme `post.title`. Une lecture ne lève jamais d’exception : une clé absente, une valeur `nil` ou un index hors limites donnent `nil`. Les dictionnaires sont lus avec `objectForKey:`, les autres objets par key-value coding : toute propriété ou tout getter sans argument est donc accessible (`user.fullName`). `length` et `count` fonctionnent sur les tableaux, ensembles, dictionnaires et chaînes. Les clés des familles de gestion mémoire (`init...`, `copy...`, `new...`, `release`, `dealloc`...) sont refusées et donnent `nil`.
+**Chemins** : `post.title`, `post.author.name`, `items[0]`, `user['name']`. Un nombre après un point est aussi un index : `items.0` équivaut à `items[0]`, et `grid.0.1` à `grid[0][1]`. `post?.title` est accepté et se comporte comme `post.title`. Une lecture ne lève jamais d’exception : une clé absente, une valeur `nil` ou un index hors limites donnent `nil`. Les dictionnaires sont lus avec `objectForKey:`, les autres objets par key-value coding : toute propriété ou tout getter sans argument est donc accessible (`user.fullName`). `length` et `count` fonctionnent sur les tableaux, ensembles, dictionnaires et chaînes. Les clés des familles de gestion mémoire (`init...`, `copy...`, `new...`, `release`, `dealloc`...) sont refusées et donnent `nil`.
 
 **Opérateurs**, de la priorité la plus basse à la plus haute :
 
@@ -453,14 +453,14 @@ Pour rendre directement un formulaire avec des erreurs au lieu de rediriger, pas
 |--------|--------|
 | `upper(s)`, `lower(s)` | Changement de casse. |
 | `capitalize(s)` | Première lettre en majuscule. |
-| `truncate(s, n, suffix = '...')` | Les `n` premiers caractères suivis du suffixe, si la chaîne est plus longue. Ne coupe jamais un caractère en deux. |
+| `truncate(s, n, suffix = '...')` | Les `n` premiers caractères suivis du suffixe, si la chaîne est plus longue. Ne coupe jamais un caractère en deux. `n` est obligatoire : une longueur absente ou négative est une erreur de rendu. |
 | `nl2br(s)` | Échappe `s` et transforme les retours à la ligne en `<br>`. |
 | `json(value)` | Du JSON aux clés triées, avec `<`, `>`, `&` et `'` échappés : `{{{ json(x) }}}` est donc sûr dans un `<script>`. |
 | `default(value, fallback)` | `fallback` quand `value` vaut `nil` ou une chaîne vide ; `0` et `false` sont conservés. |
 | `length(value)` | Nombre d’éléments d’une collection ou longueur d’une chaîne ; 0 pour `nil`. |
 | `join(items, separator = ', ')` | Les éléments formatés et joints. |
 | `date(value, format = 'yyyy-MM-dd HH:mm:ss')` | Formate une `NSDate`, un timestamp Unix ou une chaîne ISO-8601 avec un motif `NSDateFormatter`. |
-| `range(start, end)` | Les entiers de `start` à `end`, inclus, en ordre décroissant si besoin. |
+| `range(start, end)` | Les entiers de `start` à `end`, inclus, en ordre décroissant si besoin. Au plus 100 000 éléments : un intervalle plus grand, ou une borne qui n’est pas un nombre, est une erreur de rendu. |
 | `route(name, params)` | L’URL d’une route nommée, comme `urlFor:params:` (voir [routage](/fr/docs/routing#named-routes)). |
 | `asset(path)` | `/path`, pour les fichiers de `public/` ; les URL complètes sont renvoyées telles quelles. |
 | `safe(value)`, `raw(value)` | Marque une chaîne comme HTML, pour que `{{ }}` ne l’échappe pas. |
@@ -536,6 +536,7 @@ Quelques règles s’appliquent à tous les tags :
 - Les espaces sont permis avant les parenthèses, `@if (user)`, et les arguments peuvent s’étendre sur plusieurs lignes.
 - Les tags fonctionnent partout, même au milieu d’une ligne de texte : `@if(user)Hi@else Hello@end`.
 - Un `@mot` qui n’est pas un tag, comme `@media`, `@import` ou `me@example.com`, reste du texte. C’est aussi le cas d’un tag qui attend des arguments mais n’est pas suivi d’une `(` (`@section of the page`).
+- Un nom de tag collé à un mot et suivi de `.` ou `-` puis d’autre texte se lit comme une adresse e-mail ou un domaine, pas comme un tag : `bob@else.org` et `ann@end-user.net` s’affichent tels quels. Un tag collé suivi de n’importe quoi d’autre reste un tag, comme dans `@if(user)Hi@else Hello@end`.
 - Une ligne qui ne contient qu’un tag, ou qu’un `{{-- commentaire --}}`, disparaît entièrement avec son retour à la ligne : les tags ne laissent pas de lignes vides. `@include`, `@yield` et `@!component` seuls sur leur ligne sont remplacés par leur sortie, sans l’indentation de la ligne.
 
 ## Cache et rechargement
@@ -584,7 +585,7 @@ partials/sidebar.kamo:12: unknown helper 'popularTags'
 
 Via `[ctx view:]`, un échec lève une `KamoHTTPException` 500 dont le message est `Cannot render view "posts/index": ` suivi de cette description. En mode debug, vous la voyez sur la page d’erreur ; en production, le visiteur reçoit une page 500 générique.
 
-<Callout type="warning">En production, la cause d’une erreur de template n’est pas affichée, et la gestion d’erreurs par défaut ne la journalise pas non plus (seule apparaît la ligne de la requête avec son statut 500). Vérifiez les templates avec `compileView:error:` au démarrage, et utilisez un [`errorHandler`](/fr/docs/errors#customizing-error-responses) si vous voulez retrouver ces échecs dans vos logs.</Callout>
+<Callout type="tip">En production, la cause n’est pas montrée au visiteur, mais elle est journalisée au niveau error (`GET /posts -> 500 Cannot render view "posts/index": ...`), comme toute erreur 5xx. Pour repérer les erreurs de template avant qu’un visiteur ne tombe dessus, vérifiez les templates avec `compileView:error:` au démarrage.</Callout>
 
 ## Sûreté multithread
 
