@@ -376,7 +376,7 @@ kamo routes
                                                            Showing [13] routes
 ```
 
-Les routes sont listées dans l’ordre d’enregistrement, avec leur motif complet (préfixes de groupe compris), leur nom final et leur action de contrôleur. Une route à block n’a pas d’action : seul son nom apparaît (`about`), ou rien du tout si elle n’a pas de nom.
+Les routes sont listées dans l’ordre d’enregistrement, qui n’a aucun effet sur le choix de la route (le routeur garde la [route la plus spécifique](#how-routes-are-matched) : ici, `GET /posts/create` atteint `posts.create`, bien que `/posts/:id` soit listée avant), avec leur motif complet (préfixes de groupe compris), leur nom final et leur action de contrôleur. Une route à block n’a pas d’action : seul son nom apparaît (`about`), ou rien du tout si elle n’a pas de nom.
 
 Ajoutez `-v` pour voir les middlewares de chaque route ; c’est ainsi que vous vérifiez que le middleware `auth` d’un groupe a bien atteint toutes ses routes :
 
@@ -392,7 +392,7 @@ kamo routes -v
               ⇂ auth
 ```
 
-`kamo routes --json` affiche les mêmes informations sous forme de tableau JSON, pour les scripts. Le binaire compilé répond directement à la même commande : `./build/debug/blog routes`.
+`kamo routes --json` affiche les mêmes informations sous forme de tableau JSON aux clés triées, pour les scripts. Le binaire compilé répond directement à la même commande : `./build/debug/blog routes`.
 
 ## Inspecter le routeur dans le code
 

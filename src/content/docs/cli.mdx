@@ -71,7 +71,7 @@ Description:
   Create a model in app/Models
 
 Usage:
-  kamo make:model <name> [--migration] [--controller] [--resource] [--seed] [--all]
+  kamo make:model <name> [--migration] [--controller] [--resource] [--seed] [--all] [--force]
 
 Options:
   -m, --migration       Also create a migration for the model's table
@@ -84,9 +84,12 @@ Options:
   ...
 
 Help:
-  The name is singularized: posts and Post both give Post (table posts).
+  The name is singularized: posts and Post both give Post (table posts). Names Foundation,
+  the system headers or Kamo already use (Comment, Handle, Point...) are refused.
   ...
 ```
+
+The usage line lists every option the command accepts. Help works the same way for the commands `kamo` [forwards to your application](#forwarded-commands) (`kamo routes --help`, `kamo help migration:fresh`) and for the commands your application [registers](#writing-commands). `-h` or `--help` anywhere among the arguments, before a `--`, shows the help instead of running the command. `kamo help` with a name that is not a command fails like an [unknown command](#mistyped-commands), with status 2.
 
 `kamo --version`, `kamo -V`, `kamo version` and `kamo -v` on its own all print `kamo 0.1.0`.
 
@@ -125,7 +128,7 @@ These options are accepted by every command:
 | `-n`, `--no-interaction` | Never ask a question: every prompt takes its default answer. |
 | `--ansi`, `--no-ansi` | Force colors on, or turn them off. |
 
-For the commands `kamo` [forwards to your application](#forwarded-commands), put the global options **before** the command name: `kamo -q migration:run`. Everything after a forwarded command's name goes to the application unchanged.
+For the commands `kamo` [forwards to your application](#forwarded-commands), put the global options **before** the command name: `kamo -q migration:run`. Everything after a forwarded command's name goes to the application unchanged, except `-h` and `--help` before a `--`, which show the command's help instead of running it.
 
 ### Exit codes
 
@@ -139,7 +142,7 @@ When a command doesn't exist, `kamo` suggests the closest ones:
   ERROR  Command "serv" is not defined. Did you mean "serve"?
 ```
 
-A namespace alone, or a name that matches several commands, gives a list of up to five candidates:
+A name that matches several commands gives a list of up to five candidates. A namespace alone lists every command in it:
 
 ```text
   ERROR  Command "make" is not defined. Did you mean one of these?
@@ -149,6 +152,9 @@ A namespace alone, or a name that matches several commands, gives a list of up t
          ⇂ make:middleware
          ⇂ make:migration
          ⇂ make:model
+         ⇂ make:seeder
+         ⇂ make:validator
+         ⇂ make:view
 ```
 
 On a terminal, `kamo` asks instead of failing: "Run "migration:status" instead?" when there is one candidate (the default answer is no), or a list to choose from when there are several. The chosen command runs with the same arguments.
@@ -161,17 +167,23 @@ On a terminal, `kamo` asks instead of failing: "Run "migration:status" instead?"
 
 Inside an application, a name that is not a built-in command may be one of your application's commands, so `kamo` resolves unknown names in this order:
 
-1. A command your application registers, as listed by its existing build: it is forwarded to the application.
+1. A command your application registers, as listed by its existing build: it is forwarded to the application (with `-h` or `--help`, `kamo` shows its help without building).
 2. A name with a colon outside the `make` and `key` namespaces: forwarded when the namespace is one `kamo` knows (`db:wipe`) or when no built-in command is close to it (`cache:clear`). A typo of a built-in command, such as `migraton:run`, is not forwarded: you get the suggestion instead.
-3. A name without a colon that no built-in command resembles: forwarded. The application reports it if it doesn't know it either.
+3. A name without a colon that no built-in command resembles: forwarded.
 4. Anything else: the error and suggestions above, with status 2.
+
+An application that doesn't know a forwarded name either answers the same way, with status 2: a "Did you mean" when one of its commands is close, otherwise:
+
+```text
+  ERROR  Command "foo" is not defined. Run `kamo list` to see every command.
+```
 
 ## Project commands
 
 ### kamo new
 
 ```sh title="Terminal"
-kamo new [<name>] [--kamo-path <dir>] [--kamo-ref <ref>] [--git|--no-git] [--migrate|--no-migrate] [--force]
+kamo new [<name>] [--kamo-path <dir>] [--kamo-ref <ref>] [--git|--no-git] [--migrate|--no-migrate] [-f|--force]
 ```
 
 Creates a new application in the directory `<name>`. The name may be a path (`kamo new ~/code/blog`); its last component names the application, the CMake project and the executable. It must start with a letter and contain only letters, digits, `_` and `-`.
@@ -199,7 +211,7 @@ On a terminal, `kamo new` shows the Kamo logo and asks what the options don't al
  └────────────────────────────────────────────────────────────┘
 
   Generating APP_KEY ................................ 0ms DONE
-  Creating the application files ........... 30 files 8ms DONE
+  Creating the application files ........... 31 files 8ms DONE
   Initializing a git repository .................... 65ms DONE
 
   ╭────────────────────────────────────────────╮
@@ -222,13 +234,21 @@ The prompts and what they do:
 
 - **"What is the name of your application?"** appears when you run `kamo new` without a name. The answer is validated as you type.
 - **"Initialize a git repository?"** (default yes) runs `git init`, `git add -A` and `git commit -m "Initial commit"`. It is only asked when `git` is on your `PATH`, and the step is skipped when the directory is already inside a git work tree. If git has no identity configured, the files stay staged and the step reports `not committed: no git identity`.
-- **"Build the app and run the database migrations?"** (default yes) configures and builds `build/debug`, then runs the migrations, so the application is ready for `kamo serve`. It is only asked when `cmake` is on your `PATH`.
+- **"Build the app and run the database migrations?"** (default yes) configures and builds `build/debug`, then runs the migrations, so the application is ready for `kamo serve`. It is only asked when `cmake` is on your `PATH`. When the first build has to compile Kamo too, the prompt says so: `The first build compiles Kamo from ~/code/Kamo too: about a minute.` with `--kamo-path`, or `The first build downloads and compiles Kamo too: about a minute.` when no installed Kamo is found. With an installed Kamo there is no such line.
 - **"... is not empty. Create the application in it anyway?"** (default no) replaces the error you would otherwise get for a directory that already has files in it.
 
 With `-n`, or when `kamo new` doesn't run on a terminal (in a script, in CI), nothing is asked: a missing name is a usage error, and there is no git repository and no build unless you ask for them with `--git` and `--migrate`. A failed git or build step makes the command exit with 1; the files it wrote stay in place.
 
 ```sh title="Terminal"
 kamo new blog -n --git --migrate
+```
+
+A usage error, such as a missing name or more than one name, exits with status 2 and prints every option:
+
+```text
+  ERROR  The application name is missing (it is only asked for on a terminal, without -n).
+         Usage: kamo new <name> [--kamo-path <dir>] [--kamo-ref <ref>] [--git|--no-git] [--migrate|--no-migrate] [-f|--force]
+         See `kamo new --help` for details.
 ```
 
 | Option | Description |
@@ -317,10 +337,11 @@ The binary ends up at `build/debug/<name>` or `build/release/<name>`. To reconfi
 ### kamo routes
 
 ```sh title="Terminal"
-kamo routes [-v] [--json]
+kamo routes [-v|--verbose] [--json]
 ```
 
-Prints every route of the application, in registration order, with its methods, its full pattern (group prefixes included), its name and its controller action:
+Prints every route of the application, in registration order, with its methods, its full pattern (group prefixes included), its name and its controller action. The order is only the order of your code: the router picks the [most specific route](/docs/routing#how-routes-are-matched), so `GET /posts/create` below reaches `posts.create` even though `/posts/:id` comes first.
+
 
 ```text
   GET|HEAD    / ................................. home › PostsController#index
@@ -341,18 +362,21 @@ A route handled by a block has no action, so only its name shows (`about`), or n
 
 | Option | Description |
 |---|---|
-| `-v` | List each route's middleware under it (`⇂ auth`). |
+| `-v`, `--verbose` | List each route's middleware under it (`⇂ auth`). |
 | `--json` | Print the routes as a JSON array, for scripts and tools. |
 
-With `--json`, each route is an object; a missing name or action is `null`:
+With `--json`, each route is an object, with its keys sorted and two spaces of indentation; a missing name or action is `null`:
 
 ```json
 {
-  "pattern": "/posts/:id",
-  "methods": ["GET", "HEAD"],
-  "name": "posts.show",
+  "action": "PostsController#show",
+  "methods": [
+    "GET",
+    "HEAD"
+  ],
   "middleware": [],
-  "action": "PostsController#show"
+  "name": "posts.show",
+  "pattern": "/posts/:id"
 }
 ```
 
@@ -401,7 +425,7 @@ The **Environment** section lists the tools and where the installed Kamo is (the
 | Option | Description |
 |---|---|
 | `--only=<section>` | Print one section: `environment`, `application` or `files`. |
-| `--json` | Print the same information as JSON, with the labels in snake case: `{"environment": {"kamo_cli": "0.1.0", ...}, "application": {...}, "files": {...}}`. |
+| `--json` | Print the same information as JSON, with the labels in snake case and the keys sorted: `{"application": {...}, "environment": {"kamo_cli": "0.1.0", ...}, "files": {...}}`. |
 
 ## Database commands
 
@@ -414,7 +438,7 @@ These commands are provided by the ORM: `kamo` builds your application and [forw
 | `kamo migration:status` | List every migration with its batch: ran, pending or missing. |
 | `kamo migration:reset [--force]` | Roll back every batch. |
 | `kamo migration:fresh [--seed] [--force]` | Drop every table, then run all migrations; with `--seed`, run the seeders too. |
-| `kamo db:seed [SeederClass ...]` | Run every seeder (sorted by class name), or only the classes given. |
+| `kamo db:seed [<SeederClass>...]` | Run every seeder (sorted by class name), or only the classes given. |
 
 They print a heading, then one row per migration or seeder with its duration:
 
@@ -436,7 +460,7 @@ The `Building` row appears when `kamo` had to rebuild the application first. `mi
   Migration_20261218130000_AddSlugToPosts ............................ Pending
 ```
 
-They exit with 0 on success. On failure, the row ends with `FAIL`, the error is printed on stderr (with the SQL that failed, when there is one), and the command exits with 1:
+They exit with 0 on success. On failure, the row ends with `FAIL`, the error is printed on stderr (ending with the statement that failed, `(SQL: ...)`, when there is one), and the command exits with 1:
 
 ```text
   Migration_20261218130000_AddSlugToPosts ........................... 0ms FAIL
@@ -459,6 +483,7 @@ Generators create files from templates, with names that follow the framework's c
 - take exactly one name, which may be written `blog_post`, `blog-post`, `blogPost` or `BlogPost` (it must start with a letter and contain only letters, digits, `_` and `-`);
 - print one line per file they write, and a hint when there is a next step (the route to add, the middleware to register, how to render a view);
 - refuse to write anything when one of their target files already exists, and list every conflict;
+- refuse class names that Foundation, the system headers or Kamo already use (see [reserved names](#reserved-names));
 - accept `-f`, `--force` to overwrite existing files.
 
 ```sh title="Terminal"
@@ -486,10 +511,21 @@ With `--force`, the lines read `DONE:    overwrite ...` instead.
 
 Files are written under the project root, wherever you run the command from. Since every `.m` under `app/` and `database/` is compiled automatically, a generated file is part of the next build without any further step.
 
+### Reserved names
+
+A generator refuses a name when the class (or, for `make:component`, the function) it would create already exists once `<Kamo/Kamo.h>` is imported: such a class would not compile, or would clash with the other one at runtime. That covers types from the macOS system headers (`Comment`, `Handle`, `Point`, `Rect`, `Size`, `Style`...), Objective-C runtime names (`Class`, `Protocol`, `Object`, `Method`, `Ivar`), KamoHTML's tag functions (`Article`, `Video`, `Text`...), classes the runtime already has, and names that start with `Kamo` followed by a capital letter. The command exits with status 2 and writes nothing:
+
+```text
+  ERROR  Comment is already used by Foundation, the system headers or Kamo: a class with this name would not compile or would clash at runtime.
+         Pick another name, e.g. AppComment, or a more specific one (PostComment rather than Comment).
+```
+
+The check applies to the final name, suffix included: `kamo make:controller comment` is fine (`CommentsController`), while `kamo make:middleware kamo_auth` is refused (`KamoAuthMiddleware`).
+
 ### make:controller
 
 ```sh title="Terminal"
-kamo make:controller <name> [--resource]
+kamo make:controller <name> [--resource] [--force]
 ```
 
 Creates `app/Controllers/<Name>Controller.h` and `.m`. The name is pluralized and suffixed: `post`, `Posts` and `posts_controller` all give `PostsController`.
@@ -499,7 +535,7 @@ Without options, the controller has a single `index:` action, and the hint is a 
 ### make:model
 
 ```sh title="Terminal"
-kamo make:model <name> [-m] [-c] [-r] [-s] [-a]
+kamo make:model <name> [--migration] [--controller] [--resource] [--seed] [--all] [--force]
 ```
 
 Creates `app/Models/<Name>.h` and `.m`. The name is singularized (`posts` gives `Post`), and the generated `+tableName` returns the plural in snake case (`BlogPost` uses `blog_posts`). The model starts with `id`, `createdAt` and `updatedAt` properties.
@@ -535,7 +571,7 @@ See [models](/docs/models).
 ### make:migration
 
 ```sh title="Terminal"
-kamo make:migration <name>
+kamo make:migration <name> [--force]
 ```
 
 Creates `database/migrations/Migration_<YYYYMMDDHHMMSS>_<Name>.m`, with the current UTC time. The name decides what is inside:
@@ -548,7 +584,7 @@ The timestamp is always later than the newest existing migration, so migrations 
 ### make:middleware
 
 ```sh title="Terminal"
-kamo make:middleware <name>
+kamo make:middleware <name> [--force]
 ```
 
 Creates `app/Middleware/<Name>Middleware.h` and `.m`: `auth` and `AuthMiddleware` both give `AuthMiddleware`. The hint is the line that registers it under a name in `start/kernel.m`:
@@ -566,7 +602,7 @@ See [middleware](/docs/middleware).
 ### make:view
 
 ```sh title="Terminal"
-kamo make:view <path>
+kamo make:view <path> [--force]
 ```
 
 Creates `resources/views/<path>.kamo`, a template that extends `layouts/main`. The path may use slashes or dots (`posts/index` or `posts.index`); each segment is converted to snake case, and `..` is refused. The hint shows how to render it:
@@ -583,7 +619,7 @@ See [views](/docs/views).
 ### make:validator
 
 ```sh title="Terminal"
-kamo make:validator <name>
+kamo make:validator <name> [--force]
 ```
 
 Creates `app/Validators/<Name>Validator.h` and `.m`: `create_post` gives `CreatePostValidator`. The class has a `+schema` method that builds a `KamoV.object(...)` schema once and caches it, ready for `[ctx validate:[CreatePostValidator schema]]`. See [validation](/docs/validation).
@@ -591,7 +627,7 @@ Creates `app/Validators/<Name>Validator.h` and `.m`: `create_post` gives `Create
 ### make:seeder
 
 ```sh title="Terminal"
-kamo make:seeder <name>
+kamo make:seeder <name> [--force]
 ```
 
 Creates `database/seeders/<Name>Seeder.m` (seeders have no header): `users` gives `UserSeeder`, with an empty `- (void)run:(KamoDatabase *)db` method. See [seeding](/docs/seeding).
@@ -599,12 +635,12 @@ Creates `database/seeders/<Name>Seeder.m` (seeders have no header): `users` give
 ### make:component
 
 ```sh title="Terminal"
-kamo make:component <name>
+kamo make:component <name> [--force]
 ```
 
 Creates a [KamoHTML](/docs/kamo-html) component in `app/Views/<Name>.h` and `.m`: `user_card` gives the function `KamoNode *UserCard(NSString *title, NSString *classes, KamoChildren body)`.
 
-Names that would clash with KamoHTML's tag functions, such as `Button` or `Header`, are refused, because the two functions could not coexist:
+Names that would clash with KamoHTML's tag functions, such as `Button` or `Header`, are refused with their own message, because the two functions could not coexist ([reserved names](#reserved-names) are refused too):
 
 ```text
   ERROR  'Button' is already a KamoHTML tag function. Pick a more specific name, e.g. PrimaryButton or AppButton.
@@ -618,14 +654,38 @@ Some commands are not implemented by `kamo` at all, but by your application bina
 2. runs `build/debug/<name> <command> [arguments...]` from the project root, with the arguments unchanged;
 3. returns the application's exit code.
 
-The application inherits the terminal, so colors, spinners and prompts work the same as in `kamo` itself. `kamo` also passes its own settings to it through the environment: `FORCE_COLOR=1` or `NO_COLOR=1` for `--ansi` and `--no-ansi`, `KAMO_VERBOSITY` for `-q`, `-v` and `-vv`, and `KAMO_NO_INTERACTION=1` for `-n`. That is why the global options go before the command name:
+The application inherits the terminal, so colors, spinners and prompts work the same as in `kamo` itself. `kamo` also passes its own settings to it through the environment: `FORCE_COLOR=1` or `NO_COLOR=1` for `--ansi` and `--no-ansi`, `KAMO_VERBOSITY` for `-q`, `-v` and `-vv`, `KAMO_NO_INTERACTION=1` for `-n`, and `KAMO_CLI=1`, so that the application writes `kamo <command>` in its help and error messages. That is why the global options go before the command name:
 
 ```sh title="Terminal"
 kamo -q migration:run
 kamo -n posts:prune-drafts 60
 ```
 
-`kamo help <command>` describes a forwarded command, but the options it lists are only the generic ones: the application parses its own arguments.
+With `-h` or `--help` among the arguments, before a `--`, `kamo` shows the command's help instead of running it, without building the application. `kamo help <command>` shows the same page. The usage line and the options are those the application accepts; the application parses them itself:
+
+```sh title="Terminal"
+kamo migration:fresh --help
+```
+
+```text
+Description:
+  Drop every table and run all migrations
+
+Usage:
+  kamo migration:fresh [--seed] [--force]
+
+Options:
+      --seed   Run every seeder afterwards
+      --force  Run it even in production (KAMO_ENV=production)
+  -h, --help   Display help for the given command
+
+Help:
+  Builds the app (build/debug, or build/release when KAMO_BUILD=release), then runs
+  `<app binary> migration:fresh` from the project root. Arguments are passed through unchanged.
+  Global options (-q, -v, --no-ansi...) go before the command name: kamo -q migration:run.
+```
+
+The usage lines of the other forwarded commands are `kamo routes [-v|--verbose] [--json]`, `kamo migration:rollback [--force]`, `kamo migration:reset [--force]`, `kamo migration:run`, `kamo migration:status` and `kamo db:seed [<SeederClass>...]`.
 
 ### Release builds
 
@@ -653,7 +713,21 @@ KAMO_BUILD=release kamo migration:run
 ./build/release/blog help
 ```
 
-`help` on the binary lists its own commands, including the ones you registered. Run the binary from the project root, so it finds `.env` and the database.
+`help` (or `--help`) on the binary lists its own commands, including the ones you registered. `--help` after a command prints that command's description and usage, without running it:
+
+```sh title="Terminal"
+./build/release/blog routes --help
+```
+
+```text
+Description:
+  List the registered routes (-v: with their middleware)
+
+Usage:
+  ./blog routes [-v|--verbose] [--json]
+```
+
+Run the binary from the project root, so it finds `.env` and the database.
 
 ## Writing commands
 
@@ -741,6 +815,27 @@ From cron, or with `kamo -n`, there is nobody to answer: `confirm:` returns its 
 
 Once the application has been built, `kamo list` shows your commands in their namespace (here `posts`), with their summary. `kamo` reads that list from the last build of the application (it runs `<binary> help --raw`), so a command you just added shows up after the next build.
 
+`kamo help posts:prune-drafts`, or `kamo posts:prune-drafts --help`, shows a help page built from the summary:
+
+```text
+Description:
+  Delete drafts older than N days (default 30)
+
+Usage:
+  kamo posts:prune-drafts [arguments...]
+
+Options:
+  -h, --help  Display help for the given command
+
+Help:
+  Registered by the application (registerCommand:summary:handler:). kamo builds the app
+  (build/debug, or build/release when KAMO_BUILD=release), then runs `<app binary> posts:prune-drafts`
+  from the project root. Arguments are passed through unchanged.
+  Global options (-q, -v, --no-ansi...) go before the command name: kamo -q migration:run.
+```
+
+Since `-h` and `--help` show this page, through `kamo` or with the binary directly, your handler never receives them unless they come after a `--`. In that case the handler receives the `--` too: `kamo posts:prune-drafts 60 -- --help` passes `60`, `--` and `--help`.
+
 ### Command names
 
 A name with a namespace, such as `posts:prune-drafts`, groups related commands in `kamo list` and is never mistaken for a built-in. Names without a colon work too: `kamo inspire` runs a command registered as `inspire`, as long as no built-in command has that name. Before the application's first build, `kamo` doesn't know your commands yet, so a name close to a built-in one (`serv`) gets a suggestion instead of being forwarded. Avoid the `make` and `key` namespaces, which belong to `kamo`.
@@ -803,6 +898,7 @@ Output is colored when stdout is a terminal. Prompts are only shown when both st
 | `KAMO_VERBOSITY` | The verbosity, from `-1` (quiet) to `2` (very verbose). |
 | `KAMO_NO_INTERACTION` | When set, prompts return their default without asking. |
 | `KAMO_BUILD` | `release` makes forwarded commands use `build/release`. |
+| `KAMO_CLI` | Set to `1` by `kamo` for the commands it forwards: the application then writes `kamo <command>`, not `./blog <command>`, in its help and error messages. |
 | `COLUMNS` | The width when the output is not a terminal. |
 
-`--ansi` and `--no-ansi` win over `NO_COLOR` and `FORCE_COLOR`. `kamo` sets `KAMO_VERBOSITY`, `KAMO_NO_INTERACTION` and the color variables for the commands it forwards, so you rarely set them yourself; they are read by `KamoTerminal` in any application, which is how `./build/debug/blog` run directly picks them up too.
+`--ansi` and `--no-ansi` win over `NO_COLOR` and `FORCE_COLOR`. `kamo` sets `KAMO_VERBOSITY`, `KAMO_NO_INTERACTION`, `KAMO_CLI` and the color variables for the commands it forwards, so you rarely set them yourself; they are read by `KamoTerminal` in any application, which is how `./build/debug/blog` run directly picks them up too.

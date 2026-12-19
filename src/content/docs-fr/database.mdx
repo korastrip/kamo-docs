@@ -280,7 +280,7 @@ Si vous écrivez vos propres helpers, `KamoRaiseDatabaseError(error)` lève le m
 
 Une transaction fait réussir ou échouer plusieurs requêtes ensemble. `-transaction:error:` exécute un block à l’intérieur d’une transaction :
 
-- Renvoyez `YES` depuis le block pour valider (commit). Si le commit lui-même échoue, la méthode renvoie `NO` avec l’erreur de SQLite.
+- Renvoyez `YES` depuis le block pour valider (commit). La méthode renvoie `YES` une fois la transaction validée. Si `BEGIN` ou le commit lui-même échoue, la transaction est annulée et la méthode renvoie `NO` avec l’erreur de SQLite.
 - Renvoyez `NO` pour annuler (rollback). La méthode renvoie alors `NO` avec une erreur `KamoDatabaseErrorRolledBack`. Le block ne peut pas renvoyer une autre erreur : pour savoir pourquoi une requête a échoué, gardez son erreur dans une variable `__block` déclarée avant le block, comme `stepError` ci-dessous.
 - Si le block lève une exception, la transaction est annulée et l’exception est relancée.
 

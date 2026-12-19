@@ -95,7 +95,7 @@ kamo migration:run
 
 `kamo` compile l’application, puis lance `build/debug/<app> migration:run` depuis la racine du projet. Toutes les migrations en attente s’exécutent, dans l’ordre, en un nouveau **lot**. Quand rien n’est en attente, vous obtenez `INFO  Nothing to migrate.`
 
-Chaque migration s’exécute dans sa propre transaction, avec la ligne qui l’enregistre. Si une migration échoue, ses changements sont annulés et rien n’est enregistré pour elle ; la commande s’arrête, affiche l’erreur (avec la requête SQL en cause, s’il y en a une) et se termine avec le statut 1 :
+Chaque migration s’exécute dans sa propre transaction, avec la ligne qui l’enregistre. Si une migration échoue, ses changements sont annulés et rien n’est enregistré pour elle ; la commande s’arrête, affiche l’erreur et se termine avec le statut 1 :
 
 ```text
   INFO  Running migrations.
@@ -104,6 +104,8 @@ Chaque migration s’exécute dans sa propre transaction, avec la ligne qui l’
 
   ERROR  Migration_20261218130000_AddSlugToPosts: SQLite cannot add a UNIQUE column (slug); add it, then use unique:@[...]
 ```
+
+Quand une requête a échoué, l’erreur se termine par celle-ci : `no such table: userz (SQL: UPDATE userz SET email = lower(email))`.
 
 Les migrations exécutées avant celle qui a échoué, dans la même commande, restent appliquées et appartiennent au nouveau lot. Corrigez la migration et relancez la commande : elle reprend là où elle s’était arrêtée.
 

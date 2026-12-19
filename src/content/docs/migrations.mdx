@@ -95,7 +95,7 @@ kamo migration:run
 
 `kamo` builds the application, then runs `build/debug/<app> migration:run` from the project root. Every pending migration runs, in order, as one new **batch**. When nothing is pending you get `INFO  Nothing to migrate.`
 
-Each migration runs in its own transaction, together with the row that records it. If a migration fails, its changes are rolled back and nothing is recorded for it, the command stops, prints the error (with the SQL that failed, when there is one) and exits with status 1:
+Each migration runs in its own transaction, together with the row that records it. If a migration fails, its changes are rolled back and nothing is recorded for it, the command stops, prints the error and exits with status 1:
 
 ```text
   INFO  Running migrations.
@@ -104,6 +104,8 @@ Each migration runs in its own transaction, together with the row that records i
 
   ERROR  Migration_20261218130000_AddSlugToPosts: SQLite cannot add a UNIQUE column (slug); add it, then use unique:@[...]
 ```
+
+When a statement failed, the error ends with it: `no such table: userz (SQL: UPDATE userz SET email = lower(email))`.
 
 Migrations that ran before the failing one in the same command stay applied and belong to the new batch. Fix the migration and run the command again: it carries on from where it stopped.
 

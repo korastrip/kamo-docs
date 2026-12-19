@@ -33,8 +33,9 @@ blog/
   public/
     css/app.css  favicon.svg  robots.txt
   .env  .env.example
-  .gitignore  .dockerignore
+  .gitignore  .dockerignore  .clangd
   Dockerfile  Caddyfile  README.md
+  compile_commands.json       link to build/debug/compile_commands.json (after the first build)
 ```
 
 Empty folders hold a `.gitkeep` file so that git keeps them.
@@ -110,6 +111,19 @@ With no arguments or with `serve`, the binary starts the server. Anything else i
 ### .gitignore and .dockerignore
 
 `.gitignore` excludes the `build/` directory, `.env` and `.env.*` (except `.env.example`), the SQLite database files in `database/`, `tmp/`, editor folders and `compile_commands.json`. `.dockerignore` keeps `build/`, `.env*`, `.git/`, the database and `tmp/` out of the Docker build context, so neither your secrets nor your local data end up in an image.
+
+### .clangd and compile_commands.json
+
+These two files let editors that use [clangd](https://clangd.llvm.org), such as Zed or VS Code with the clangd extension, compile your code the way the build does, with Kamo's headers and flags. `.clangd` tells clangd where the compilation database is:
+
+```yaml title=".clangd"
+CompileFlags:
+  CompilationDatabase: build/debug
+```
+
+The generated `CMakeLists.txt` turns on `CMAKE_EXPORT_COMPILE_COMMANDS`, so CMake writes `build/debug/compile_commands.json`. Each Debug configure inside the project (`build/debug`, the build `kamo serve` and `kamo build` use) also makes `compile_commands.json` at the root a relative symbolic link to it, for tools that only look there. The link is ignored by git, a regular file with that name is left alone, and a link that cannot be created never fails the build.
+
+Both point at the build directory, so they only work once the application has been built. After cloning a project, run `kamo build` (or `kamo serve`) once before opening it in your editor. See [editor support](/docs/installation#editor-support).
 
 ### Dockerfile and Caddyfile
 

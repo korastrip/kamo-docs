@@ -31,7 +31,7 @@ kamo make:model Post -m
 
 Other options create the files that usually go with a model: `-c` a controller, `-r` a resource controller, `-s` a seeder, and `-a` (`--all`) the migration, the seeder and a resource controller at once. See [make:model](/docs/cli#makemodel).
 
-The name is singularized, so `posts`, `post` and `Post` all give `Post`. The generated files:
+The name is singularized, so `posts`, `post` and `Post` all give `Post`. Names that Foundation, the system headers or Kamo already use, such as `Comment`, `Point` or `Size`, are refused: pick a more specific one (`PostComment`). See [reserved names](/docs/cli#reserved-names). The generated files:
 
 ```objc title="app/Models/Post.h"
 #import <Kamo/Kamo.h>

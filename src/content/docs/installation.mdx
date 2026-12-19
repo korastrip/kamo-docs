@@ -162,7 +162,9 @@ Run the binary from the project root: it reads `.env`, `resources/` and `public/
 
 ## Editor support
 
-The generated `CMakeLists.txt` turns on `CMAKE_EXPORT_COMPILE_COMMANDS`, so `build/debug/compile_commands.json` exists after the first build. Point clangd (or any editor that reads a compilation database) at it to get completion and diagnostics for Kamo's headers. You can also open the project directory in CLion, which understands `CMakeLists.txt` directly.
+Editors based on clangd, such as Zed or VS Code with the clangd extension, work with a new application without any setup: completion, go to definition and diagnostics, for your code and for Kamo's headers. The first Debug build (`kamo build`, `kamo serve`, or the build `kamo new` offers) writes `build/debug/compile_commands.json` and links it from the project root as `compile_commands.json`, and the project's `.clangd` file points clangd at `build/debug` as well. See [.clangd and compile_commands.json](/docs/directory-structure#clangd-and-compile_commandsjson).
+
+The build directory and the link are not in git, so after cloning a project, run `kamo build` (or `kamo serve`) once before the editor can find Kamo's headers. You can also open the project directory in CLion, which understands `CMakeLists.txt` directly.
 
 ## Next steps
 

@@ -33,8 +33,9 @@ blog/
   public/
     css/app.css  favicon.svg  robots.txt
   .env  .env.example
-  .gitignore  .dockerignore
+  .gitignore  .dockerignore  .clangd
   Dockerfile  Caddyfile  README.md
+  compile_commands.json       lien vers build/debug/compile_commands.json (après le premier build)
 ```
 
 Les dossiers vides contiennent un fichier `.gitkeep` pour que git les conserve.
@@ -110,6 +111,19 @@ Sans argument ou avec `serve`, le binaire démarre le serveur. Tout le reste est
 ### .gitignore et .dockerignore
 
 `.gitignore` exclut le dossier `build/`, `.env` et `.env.*` (sauf `.env.example`), les fichiers de base SQLite de `database/`, `tmp/`, les dossiers des éditeurs et `compile_commands.json`. `.dockerignore` tient `build/`, `.env*`, `.git/`, la base de données et `tmp/` à l’écart du contexte de build Docker : ni vos secrets ni vos données locales ne se retrouvent dans une image.
+
+### .clangd et compile_commands.json
+
+Ces deux fichiers permettent aux éditeurs qui utilisent [clangd](https://clangd.llvm.org), comme Zed ou VS Code avec l’extension clangd, de compiler votre code comme le fait le build, avec les en-têtes et les options de Kamo. `.clangd` indique à clangd où se trouve la base de compilation :
+
+```yaml title=".clangd"
+CompileFlags:
+  CompilationDatabase: build/debug
+```
+
+Le `CMakeLists.txt` généré active `CMAKE_EXPORT_COMPILE_COMMANDS` : CMake écrit donc `build/debug/compile_commands.json`. Chaque configuration Debug à l’intérieur du projet (`build/debug`, le build qu’utilisent `kamo serve` et `kamo build`) fait aussi de `compile_commands.json`, à la racine, un lien symbolique relatif vers ce fichier, pour les outils qui ne cherchent qu’à cet endroit. Le lien est ignoré par git, un vrai fichier de ce nom est laissé tel quel, et un lien impossible à créer ne fait jamais échouer le build.
+
+Les deux pointent vers le dossier de build : ils ne fonctionnent donc qu’une fois l’application compilée. Après avoir cloné un projet, lancez `kamo build` (ou `kamo serve`) une fois avant de l’ouvrir dans votre éditeur. Voir [Prise en charge des éditeurs](/fr/docs/installation#editor-support).
 
 ### Dockerfile et Caddyfile
 

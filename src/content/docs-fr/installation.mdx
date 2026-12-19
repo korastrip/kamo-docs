@@ -162,7 +162,9 @@ Lancez le binaire depuis la racine du projet : il lit `.env`, `resources/` et `p
 
 ## Prise en charge des éditeurs
 
-Le `CMakeLists.txt` généré active `CMAKE_EXPORT_COMPILE_COMMANDS` : `build/debug/compile_commands.json` existe donc après le premier build. Indiquez-le à clangd (ou à tout éditeur qui lit une base de compilation) pour obtenir la complétion et les diagnostics sur les en-têtes de Kamo. Vous pouvez aussi ouvrir le dossier du projet dans CLion, qui comprend directement `CMakeLists.txt`.
+Les éditeurs basés sur clangd, comme Zed ou VS Code avec l’extension clangd, fonctionnent avec une nouvelle application sans aucune configuration : complétion, navigation vers les définitions et diagnostics, pour votre code comme pour les en-têtes de Kamo. Le premier build Debug (`kamo build`, `kamo serve`, ou le build que propose `kamo new`) écrit `build/debug/compile_commands.json` et le relie à la racine du projet par un lien `compile_commands.json`, et le fichier `.clangd` du projet indique lui aussi `build/debug` à clangd. Voir [.clangd et compile_commands.json](/fr/docs/directory-structure#clangd-and-compile_commandsjson).
+
+Le dossier de build et le lien ne sont pas dans git : après avoir cloné un projet, lancez `kamo build` (ou `kamo serve`) une fois pour que l’éditeur trouve les en-têtes de Kamo. Vous pouvez aussi ouvrir le dossier du projet dans CLion, qui comprend directement `CMakeLists.txt`.
 
 ## Et ensuite
 

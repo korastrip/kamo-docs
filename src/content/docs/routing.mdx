@@ -376,7 +376,7 @@ kamo routes
                                                            Showing [13] routes
 ```
 
-Routes are listed in registration order, with their full pattern (group prefixes included), their final name and their controller action. A block route has no action, so only its name shows (`about`), or nothing at all when it has no name.
+Routes are listed in registration order, which has no effect on matching (the router keeps the [most specific route](#how-routes-are-matched): here `GET /posts/create` reaches `posts.create`, although `/posts/:id` is listed first), with their full pattern (group prefixes included), their final name and their controller action. A block route has no action, so only its name shows (`about`), or nothing at all when it has no name.
 
 Add `-v` to see the middleware of each route, which is how you check that a group's `auth` middleware reached every route in it:
 
@@ -392,7 +392,7 @@ kamo routes -v
               ⇂ auth
 ```
 
-`kamo routes --json` prints the same information as a JSON array, for scripts. The compiled binary answers the same command directly: `./build/debug/blog routes`.
+`kamo routes --json` prints the same information as a JSON array with sorted keys, for scripts. The compiled binary answers the same command directly: `./build/debug/blog routes`.
 
 ## Inspecting the router in code
 
